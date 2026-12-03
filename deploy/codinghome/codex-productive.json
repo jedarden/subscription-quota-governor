@@ -68,6 +68,9 @@
   "adoption_env": "/home/coding/.config/subgov/codex-adopted.env",
   "demand": {
     "needle_config": "/home/coding/.config/needle/config.yaml",
+    "home_workspaces": [
+      "/home/coding/HEDDLE"
+    ],
     "external_holds": [
       {
         "workspace": "/home/coding/agent-archivist",
