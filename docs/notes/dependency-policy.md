@@ -27,9 +27,12 @@ dependency change and before a release tag:
 ./scripts/audit.sh
 ```
 
-The same script is a required gate in the `iad-ci` Argo WorkflowTemplate
+The same script was a required gate in the `iad-ci` Argo WorkflowTemplate
 `subscription-quota-governor-ci` (declarative-config,
 `k8s/iad-ci/argo-workflows/subscription-quota-governor-ci-workflowtemplate.yml`).
+iad-ci is retired (2026-12-08); the CI is NEEDS-PORT to the ardenone-cluster
+Argo Workflows `ci` lane (ci-move-list row 29, tracked by `declarat-33d4f455`),
+and the port must keep this gate.
 The workflow installs `cargo-audit` 0.22.1 (pinned, `--locked`) and runs
 `./scripts/audit.sh` after `cargo doc` in the single fail-fast verify script,
 so any advisory against `Cargo.lock` fails the workflow before the schema and

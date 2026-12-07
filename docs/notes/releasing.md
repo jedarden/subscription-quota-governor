@@ -13,6 +13,20 @@ The publisher credential is a separate, package-write-only Forgejo token read
 from OpenBao at `rs-manager/iad-ci/forgejo/subgov-package-publisher`; the
 workflow never logs it.
 
+> **2026-12-07: iad-ci, where that Sensor and workflow ran, is retired**
+> (unschedulable since 2026-11-30, hard stop 2026-12-08 17:00 CT); the Sensor
+> never fired in practice (no EventSource endpoint or Forgejo hook). CI and
+> releases move to the **ardenone-cluster Argo Workflows `ci` lane** (shared
+> `argo-ci-templates` under `declarative-config/k8s/ardenone-cluster/ci/`, one
+> `k8s/ardenone-cluster/argo-events/ci-generic-sensor.yml` Sensor, Forgejo
+> webhooks to `https://webhooks-ardenone-cluster.ardenone.com/ci-push`). This
+> repo's CI and release are **NEEDS-PORT on ardenone-cluster, tracked by
+> `declarat-33d4f455`** (`declarative-config/docs/spot-exit/ci-move-list.md`
+> row 29). The `rs-manager/iad-ci` publisher path is the old, breach-exposed
+> location; the move list proposes a fresh token at
+> `secret/ardenone-cluster/ci/subgov-package-publisher`. Until the port lands,
+> rebuild and verify locally as below.
+
 ## Rebuild a release locally
 
 Use Rust 1.97.1 (pinned in `rust-toolchain.toml`) and a clean clone at the
