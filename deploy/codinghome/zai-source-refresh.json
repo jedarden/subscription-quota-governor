@@ -5,11 +5,13 @@
   "collector": "/home/coding/.local/lib/subgov-zai/zai-collector.py",
   "collector_args": [
     "--metrics-url",
-    "https://zai-proxy-mcp-apexalgo-iad-ts.ardenone.com:8444/metrics",
+    "https://traefik-ardenone-cluster.tail1b1987.ts.net:8444/metrics",
     "--expected-replicas",
     "2",
     "--membership-api",
-    "http://traefik-apexalgo-iad:8001",
+    "http://traefik-ardenone-cluster:8001",
+    "--namespace",
+    "devpod",
     "--state",
     "/home/coding/.local/state/subgov/zai-saturation-live-counters.json",
     "--minimum-interval",
@@ -18,7 +20,7 @@
     "45",
     "--insecure-tls",
     "--selector",
-    "app=zai-proxy,variant=production"
+    "app=zai-proxy,version=production"
   ],
   "heartbeat_dir": "/home/coding/.needle/state/heartbeats",
   "gate_health_dir": "/home/coding/.needle/state/gate-health",
