@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 import subgov_ready_beads as demand
 
 FIXTURE = SCRIPTS.parent / 'tests/fixtures/ready-beads/native-ready.json'
+SEED_FIXTURE = SCRIPTS.parent / 'tests/fixtures/seed-workspace-tiers.json'
 
 
 class ReadyBeadsTests(unittest.TestCase):
@@ -588,6 +589,34 @@ class ReadyBeadsTests(unittest.TestCase):
             self.assertEqual(demand.seed_order([], {}), [])
             jobs = [{'workspace': str(route), 'id': 'j1'}]
             self.assertEqual(demand.seed_order(jobs, {str(route): 9}), [str(route)])
+
+    def test_seed_order_shared_tier_cases(self):
+        cases = json.loads(SEED_FIXTURE.read_text())['cases']
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / 'needle.yaml'
+            for case in cases:
+                with self.subTest(case=case['name']):
+                    config.write_text(demand.yaml.safe_dump({'strands': {'explore': {
+                        'workspace_root': case['workspace_root'], 'tiers': case['tiers']}}}))
+                    jobs = [{'id': str(index), 'workspace': route}
+                            for index, route in enumerate(case['ready'])]
+                    self.assertEqual(demand.seed_order(jobs, case['running'], config),
+                                     case['expected'])
+
+    def test_observe_publishes_seed_config_without_changing_backlog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            route = self.workspace(Path(temp))
+            config = Path(temp) / 'needle.yaml'
+            config.write_text('strands:\n  explore:\n    tiers: []\n')
+            settings = self.settings(route)
+            settings['demand']['needle_config'] = str(config)
+            issue = {'id': 'income-1', 'status': 'open', 'labels': []}
+            with patch.object(demand, 'ready_issues', return_value=[issue]), \
+                 patch.object(demand, 'dispatch_health', self.admitted):
+                observed = demand.observe(settings)
+            self.assertEqual(observed['needle_config'], str(config))
+            self.assertEqual(observed['ready_bead_count'], 1)
+            self.assertEqual(observed['eligible_backlog_capacity'], 1)
 
 
 if __name__ == '__main__':

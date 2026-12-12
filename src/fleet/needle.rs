@@ -232,6 +232,90 @@ struct SeedDemandState {
     backlog_unavailable: Option<String>,
     #[serde(default)]
     ready: Vec<SeedReadyJob>,
+    #[serde(default)]
+    needle_config: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Default)]
+struct SeedNeedleConfig {
+    #[serde(default)]
+    strands: SeedStrands,
+}
+
+#[derive(Deserialize, Default)]
+struct SeedStrands {
+    #[serde(default)]
+    explore: SeedExplore,
+}
+
+#[derive(Deserialize)]
+struct SeedExplore {
+    #[serde(default = "seed_workspace_root")]
+    workspace_root: PathBuf,
+    #[serde(default)]
+    tiers: Vec<SeedTier>,
+}
+
+impl Default for SeedExplore {
+    fn default() -> Self {
+        Self {
+            workspace_root: seed_workspace_root(),
+            tiers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SeedTier {
+    #[serde(rename = "name")]
+    _name: String,
+    workspaces: Vec<String>,
+}
+
+fn seed_workspace_root() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"))
+}
+
+fn expand_seed_tilde(value: &str) -> String {
+    if value == "~" || value.starts_with("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{home}{}", &value[1..]);
+        }
+    }
+    value.to_string()
+}
+
+impl SeedExplore {
+    /// Keep this matching rule aligned with NEEDLE ExploreConfig::tier_index.
+    fn tier_index(&self, workspace: &Path) -> usize {
+        let root = PathBuf::from(expand_seed_tilde(&self.workspace_root.to_string_lossy()));
+        self.tiers
+            .iter()
+            .position(|tier| {
+                tier.workspaces.iter().any(|entry| {
+                    let expanded = expand_seed_tilde(entry);
+                    let pattern = if Path::new(&expanded).is_absolute() {
+                        expanded
+                    } else {
+                        root.join(expanded).display().to_string()
+                    };
+                    glob::Pattern::new(&pattern).is_ok_and(|glob| glob.matches_path(workspace))
+                })
+            })
+            .unwrap_or(self.tiers.len())
+    }
+}
+
+fn read_seed_tiers(path: Option<&Path>) -> Result<SeedExplore> {
+    let Some(path) = path else {
+        return Ok(SeedExplore::default());
+    };
+    let path = PathBuf::from(expand_seed_tilde(&path.to_string_lossy()));
+    let bytes = fs::read(&path)
+        .with_context(|| format!("failed to read NEEDLE seed config {}", path.display()))?;
+    let config: SeedNeedleConfig = serde_yaml::from_slice(&bytes)
+        .with_context(|| format!("invalid NEEDLE seed config {}", path.display()))?;
+    Ok(config.strands.explore)
 }
 
 /// The heartbeat fields the seed occupancy count relies on. NEEDLE refreshes
@@ -250,7 +334,7 @@ const SEED_STALE_AFTER_SECONDS: i64 = 60;
 /// Reads the ready workspaces from a WP23 demand-state document. A missing,
 /// failed or malformed query fails closed: seeding from no evidence would
 /// either stack workers on the fallback repo or launch bare.
-fn read_seed_demand(path: &Path) -> Result<Vec<PathBuf>> {
+fn read_seed_demand(path: &Path) -> Result<SeedDemandState> {
     let bytes = fs::read(path)
         .with_context(|| format!("failed to read seed demand state {}", path.display()))?;
     let state: SeedDemandState = serde_json::from_slice(&bytes)
@@ -261,14 +345,15 @@ fn read_seed_demand(path: &Path) -> Result<Vec<PathBuf>> {
             path.display()
         );
     }
-    Ok(state.ready.into_iter().map(|job| job.workspace).collect())
+    Ok(state)
 }
 
 pub(super) fn seedable_count(path: &Path, excluded: &BTreeSet<PathBuf>) -> Result<u32> {
-    let ready = read_seed_demand(path)?;
-    Ok(ready
+    let demand = read_seed_demand(path)?;
+    Ok(demand
+        .ready
         .iter()
-        .filter(|path| !excluded.contains(*path))
+        .filter(|job| !excluded.contains(&job.workspace))
         .count()
         .min(u32::MAX as usize) as u32)
 }
@@ -333,26 +418,38 @@ fn seed_occupancy(dir: &Path, now: DateTime<Utc>) -> Result<BTreeMap<PathBuf, u3
     Ok(occupancy)
 }
 
-/// Orders scale-up seeds (plan §26.5): repeatedly take the ready workspace
-/// with the fewest running workers, ties resolving to the lexicographically
-/// smallest path so the choice is deterministic across cycles. Every pick
-/// consumes one ready entry of that workspace and raises its occupancy, so a
-/// batch spreads across workspaces instead of stacking on the first route.
+/// Orders scale-up seeds by NEEDLE Explore tier, then running-worker count,
+/// then lexicographic path. Every pick consumes one ready entry and raises
+/// occupancy, spreading a batch within the selected tier.
 /// The result never outlives the ready frontier; a caller must not launch
 /// without a seed.
-fn seed_order(ready: &[PathBuf], running: &BTreeMap<PathBuf, u32>) -> Vec<PathBuf> {
+fn seed_order(
+    ready: &[PathBuf],
+    running: &BTreeMap<PathBuf, u32>,
+    explore: &SeedExplore,
+) -> Vec<PathBuf> {
     let mut remaining: BTreeMap<PathBuf, u32> = BTreeMap::new();
     for route in ready {
         *remaining.entry(route.clone()).or_insert(0) += 1;
     }
     let mut occupancy = running.clone();
+    let priorities: BTreeMap<_, _> = remaining
+        .keys()
+        .map(|route| (route.clone(), explore.tier_index(route)))
+        .collect();
     let mut seeds = Vec::with_capacity(ready.len());
     for _ in 0..ready.len() {
         let next = remaining
             .iter()
             .filter(|(_, left)| **left > 0)
             .map(|(route, _)| route.clone())
-            .min_by_key(|route| (occupancy.get(route).copied().unwrap_or(0), route.clone()));
+            .min_by_key(|route| {
+                (
+                    priorities[route],
+                    occupancy.get(route).copied().unwrap_or(0),
+                    route.clone(),
+                )
+            });
         let Some(route) = next else { break };
         *remaining.get_mut(&route).expect("tracked ready route") -= 1;
         *occupancy.entry(route.clone()).or_insert(0) += 1;
@@ -458,10 +555,10 @@ fn reconcile_needle_workers(
             if seeds.is_none() && excluded.contains(repo) {
                 return Ok(());
             }
-            // Plan §26.5: with seeds configured, every scale-up worker is
-            // launched with the ready workspace that has the fewest running
-            // workers, read from the WP23 demand state and the NEEDLE
-            // heartbeat directory; NEEDLE's own roaming takes over after the
+            // With seeds configured, every scale-up worker is launched at the
+            // highest-tier ready workspace, then by running-worker count,
+            // read from the WP23 demand state, NEEDLE config and heartbeats.
+            // NEEDLE's own roaming takes over after the
             // seed. Never bare: fewer ready seeds than the delta launches
             // fewer workers and the next cycle reconciles the rest. Without
             // seeds the configured repo stays the permanent single seed.
@@ -470,12 +567,16 @@ fn reconcile_needle_workers(
             }
             let launches: Vec<PathBuf> = match seeds {
                 Some(sources) => {
-                    let ready: Vec<_> = read_seed_demand(sources.demand_state)?
+                    let demand = read_seed_demand(sources.demand_state)?;
+                    let explore = read_seed_tiers(demand.needle_config.as_deref())?;
+                    let ready: Vec<_> = demand
+                        .ready
                         .into_iter()
+                        .map(|job| job.workspace)
                         .filter(|path| !excluded.contains(path))
                         .collect();
                     let occupancy = seed_occupancy(sources.heartbeats, Utc::now())?;
-                    seed_order(&ready, &occupancy)
+                    seed_order(&ready, &occupancy, &explore)
                         .into_iter()
                         .take(delta as usize)
                         .collect()
@@ -1371,7 +1472,11 @@ mod tests {
         let first = PathBuf::from("/repos/a");
         let second = PathBuf::from("/repos/b");
         let expected = [first.clone(), second.clone(), first.clone()];
-        let seeds = seed_order(&[first.clone(), first, second], &BTreeMap::new());
+        let seeds = seed_order(
+            &[first.clone(), first, second],
+            &BTreeMap::new(),
+            &SeedExplore::default(),
+        );
         assert_eq!(seeds, expected);
     }
 
@@ -1381,7 +1486,7 @@ mod tests {
         let idle = PathBuf::from("/repos/b");
         let running = BTreeMap::from([(busy.clone(), 2), (idle.clone(), 0)]);
         let expected = [idle.clone(), busy.clone()];
-        let seeds = seed_order(&[busy, idle], &running);
+        let seeds = seed_order(&[busy, idle], &running, &SeedExplore::default());
         assert_eq!(seeds, expected);
     }
 
@@ -1390,7 +1495,11 @@ mod tests {
         let first = PathBuf::from("/repos/a");
         let second = PathBuf::from("/repos/b");
         let running = BTreeMap::from([(second.clone(), 0), (first.clone(), 0)]);
-        let seeds = seed_order(&[second.clone(), first.clone()], &running);
+        let seeds = seed_order(
+            &[second.clone(), first.clone()],
+            &running,
+            &SeedExplore::default(),
+        );
         assert_eq!(seeds, [first, second]);
     }
 
@@ -1398,8 +1507,106 @@ mod tests {
     fn seed_order_never_outlives_the_ready_frontier() {
         let route = PathBuf::from("/repos/a");
         let running = BTreeMap::from([(route.clone(), 9)]);
-        assert!(seed_order(&[], &running).is_empty());
-        assert_eq!(seed_order(std::slice::from_ref(&route), &running), [route]);
+        assert!(seed_order(&[], &running, &SeedExplore::default()).is_empty());
+        assert_eq!(
+            seed_order(
+                std::slice::from_ref(&route),
+                &running,
+                &SeedExplore::default()
+            ),
+            [route]
+        );
+    }
+
+    #[test]
+    fn seed_order_shared_tier_cases() {
+        #[derive(Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            workspace_root: PathBuf,
+            tiers: Vec<SeedTier>,
+            ready: Vec<PathBuf>,
+            running: BTreeMap<PathBuf, u32>,
+            expected: Vec<PathBuf>,
+        }
+        let fixture: Cases = serde_json::from_str(include_str!(
+            "../../tests/fixtures/seed-workspace-tiers.json"
+        ))
+        .unwrap();
+        for case in fixture.cases {
+            let explore = SeedExplore {
+                workspace_root: case.workspace_root,
+                tiers: case.tiers,
+            };
+            assert_eq!(
+                seed_order(&case.ready, &case.running, &explore),
+                case.expected,
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn seed_scale_up_reads_tiers_from_demand_named_config() {
+        let dir = TempDir::new().unwrap();
+        let high = dir.path().join("core-api");
+        let income = dir.path().join("income-pillar");
+        let demand_path = dir.path().join("demand.json");
+        let config_path = dir.path().join("needle.yaml");
+        fs::write(
+            &config_path,
+            format!(
+                "strands:\n  explore:\n    workspace_root: {}\n    tiers:\n      - name: productive\n        workspaces: [core-*]\n      - name: filler\n        workspaces: [income-*]\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &demand_path,
+            serde_json::json!({
+                "needle_config": config_path,
+                "ready": [{"workspace": income}, {"workspace": high}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let heartbeat_dir = dir.path().join("heartbeats");
+        fs::create_dir(&heartbeat_dir).unwrap();
+        write_seed_heartbeat(&heartbeat_dir, "codex-luna-roster-1", &high, Utc::now());
+        let tmux = fake_program(
+            &dir,
+            "tmux",
+            "#!/bin/sh\necho 'no server running on test socket' >&2\nexit 1\n",
+        );
+        let log = dir.path().join("needle.log");
+        let needle = fake_program(&dir, "needle", &ready_test_agent_script(&log));
+        let seeds = SeedSources {
+            demand_state: &demand_path,
+            heartbeats: &heartbeat_dir,
+        };
+        reconcile_needle_workers(
+            needle.to_str().unwrap(),
+            tmux.to_str().unwrap(),
+            dir.path(),
+            "codex",
+            Some("sg-codex-"),
+            Some(&seeds),
+            1,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let logged = fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains(&format!("run -w {}", high.display())),
+            "{logged}"
+        );
+        assert!(!logged.contains(&income.display().to_string()), "{logged}");
     }
 
     #[test]

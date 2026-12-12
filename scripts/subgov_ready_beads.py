@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import yaml
 
 from subgov_adapter_common import read_json
 
@@ -579,6 +580,7 @@ def observe(settings, busy=(), unowned_floor=0, lane_label=None):
     # Keep validated claims even if scope/health changed since their dispatch.
     capacity += sum(workspace not in observed for workspace, _ in busy_keys)
     return {'observed_at': now.isoformat(), 'ready': seeds, 'ready_bead_count': len(ready),
+            'needle_config': config.get('needle_config'),
             'dispatch_health_version': DISPATCH_HEALTH_VERSION,
             # Every counted unclaimed job, unbounded by slot limits: the set a
             # lane publisher must make claimable so counted demand and
@@ -592,11 +594,103 @@ def observe(settings, busy=(), unowned_floor=0, lane_label=None):
             'eligible_backlog_capacity': min(settings['max_workers'], capacity)}
 
 
-def seed_order(jobs, running):
+def seed_tiers(needle_config):
+    """Read Explore's ordered tiers from the config named by demand settings."""
+    if not needle_config:
+        return str(Path.home()), []
+    with Path(needle_config).expanduser().open() as stream:
+        document = yaml.safe_load(stream)
+    if not isinstance(document, dict):
+        raise ValueError('invalid NEEDLE config')
+    explore = (document.get('strands') or {}).get('explore') or {}
+    if not isinstance(explore, dict):
+        raise ValueError('invalid NEEDLE Explore config')
+    root = explore.get('workspace_root', str(Path.home()))
+    tiers = explore.get('tiers') or []
+    if not isinstance(root, str) or not isinstance(tiers, list) or any(
+            not isinstance(tier, dict) or not isinstance(tier.get('name'), str)
+            or not isinstance(tier.get('workspaces'), list)
+            or not all(isinstance(pattern, str) for pattern in tier['workspaces'])
+            for tier in tiers):
+        raise ValueError('invalid NEEDLE Explore tiers')
+    return expand_seed_tilde(root), [tier['workspaces'] for tier in tiers]
+
+
+def expand_seed_tilde(value):
+    """Expand only the leading tilde forms that NEEDLE expands."""
+    return str(Path.home()) + value[1:] if value == '~' or value.startswith('~/') else value
+
+
+def needle_glob_matches(pattern, route):
+    """Match glob::Pattern's default Unix syntax used by NEEDLE Explore."""
+    pieces = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == '*':
+            end = index
+            while end < len(pattern) and pattern[end] == '*':
+                end += 1
+            count = end - index
+            if count > 2:
+                return False
+            if count == 2:
+                if (index and pattern[index - 1] != '/') or (end < len(pattern) and pattern[end] != '/'):
+                    return False
+                if end < len(pattern):
+                    pieces.append('(?:.*/)?')
+                    index = end + 1
+                else:
+                    pieces.append('.*')
+                    index = end
+            else:
+                pieces.append('.*')
+                index = end
+        elif char == '?':
+            pieces.append('.')
+            index += 1
+        elif char == '[':
+            negated = pattern.startswith('[!', index)
+            start = index + (2 if negated else 1)
+            end = pattern.find(']', start + 1)
+            if end < 0:
+                return False
+            chars = pattern[start:end]
+            members = []
+            offset = 0
+            while offset < len(chars):
+                if offset + 2 < len(chars) and chars[offset + 1] == '-':
+                    if chars[offset] <= chars[offset + 2]:
+                        members.append(f'[{re.escape(chars[offset])}-{re.escape(chars[offset + 2])}]')
+                    offset += 3
+                else:
+                    members.append(re.escape(chars[offset]))
+                    offset += 1
+            match = '(?:' + '|'.join(members) + ')' if members else '(?!)'
+            pieces.append(f'(?!{match}).' if negated else match)
+            index = end + 1
+        else:
+            pieces.append(re.escape(char))
+            index += 1
+    return re.fullmatch(''.join(pieces), route, flags=re.DOTALL) is not None
+
+
+def tier_index(route, root, tiers):
+    """Mirror ExploreConfig::tier_index: first matching tier, full-path globs."""
+    for index, patterns in enumerate(tiers):
+        for entry in patterns:
+            expanded = expand_seed_tilde(entry)
+            pattern = expanded if Path(expanded).is_absolute() else str(Path(root) / expanded)
+            if needle_glob_matches(pattern, route):
+                return index
+    return len(tiers)
+
+
+def seed_order(jobs, running, needle_config=None):
     """Order launch seeds for new elastic workers (plan.md §26.5).
 
-    Each new worker is seeded with the ready workspace having the fewest
-    running workers; NEEDLE's own roaming takes over after the seed. `jobs`
+    Each new worker is seeded by Explore tier, then running-worker count;
+    NEEDLE's own roaming takes over after the seed. `jobs`
     is observe()'s ready list -- the launchable subset after per-workspace
     slot limits -- and `running` maps workspace path to the count of workers
     currently running there. Keys on both sides are resolved, and unresolved
@@ -615,10 +709,12 @@ def seed_order(jobs, running):
         route = str(Path(job['workspace']).resolve())
         remaining[route] = remaining.get(route, 0) + 1
     occupancy = {str(Path(route).resolve()): count for route, count in running.items()}
+    root, tiers = seed_tiers(needle_config)
+    priorities = {route: tier_index(route, root, tiers) for route in remaining}
     seeds = []
     for _ in range(len(jobs)):
         route = min((route for route in remaining if remaining[route]),
-                    key=lambda route: (occupancy.get(route, 0), route))
+                    key=lambda route: (priorities[route], occupancy.get(route, 0), route))
         seeds.append(route)
         remaining[route] -= 1
         occupancy[route] = occupancy.get(route, 0) + 1

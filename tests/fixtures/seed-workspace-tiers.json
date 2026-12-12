@@ -1,0 +1,77 @@
+{
+  "cases": [
+    {
+      "name": "higher_tier_beats_fewer_workers",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "productive", "workspaces": ["core-*"]},
+        {"name": "filler", "workspaces": ["income-*"]}
+      ],
+      "ready": ["/repos/income-pillar", "/repos/core-api"],
+      "running": {"/repos/core-api": 3, "/repos/income-pillar": 0},
+      "expected": ["/repos/core-api", "/repos/income-pillar"]
+    },
+    {
+      "name": "income_seeds_when_only_ready_work",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "productive", "workspaces": ["core-*"]},
+        {"name": "filler", "workspaces": ["income-*"]}
+      ],
+      "ready": ["/repos/income-pillar"],
+      "running": {},
+      "expected": ["/repos/income-pillar"]
+    },
+    {
+      "name": "untiered_after_tiered",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "productive", "workspaces": ["core-*"]}
+      ],
+      "ready": ["/repos/untiered", "/repos/core-api"],
+      "running": {"/repos/core-api": 4},
+      "expected": ["/repos/core-api", "/repos/untiered"]
+    },
+    {
+      "name": "no_tiers_keeps_occupancy_order",
+      "workspace_root": "/repos",
+      "tiers": [],
+      "ready": ["/repos/core-api", "/repos/income-pillar"],
+      "running": {"/repos/core-api": 3, "/repos/income-pillar": 0},
+      "expected": ["/repos/income-pillar", "/repos/core-api"]
+    },
+    {
+      "name": "first_matching_glob_wins",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "first", "workspaces": ["organic-*"]},
+        {"name": "second", "workspaces": ["organic-seo", "/repos/income-*"]}
+      ],
+      "ready": ["/repos/income-pillar", "/repos/organic-seo"],
+      "running": {"/repos/organic-seo": 4},
+      "expected": ["/repos/organic-seo", "/repos/income-pillar"]
+    },
+    {
+      "name": "recursive_glob_matches_zero_directories",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "productive", "workspaces": ["**/core-api"]},
+        {"name": "filler", "workspaces": ["income-*"]}
+      ],
+      "ready": ["/repos/income-pillar", "/repos/core-api"],
+      "running": {"/repos/core-api": 2},
+      "expected": ["/repos/core-api", "/repos/income-pillar"]
+    },
+    {
+      "name": "invalid_recursive_glob_does_not_match",
+      "workspace_root": "/repos",
+      "tiers": [
+        {"name": "invalid", "workspaces": ["core-**"]},
+        {"name": "filler", "workspaces": ["income-*"]}
+      ],
+      "ready": ["/repos/core-api", "/repos/income-pillar"],
+      "running": {"/repos/income-pillar": 2},
+      "expected": ["/repos/income-pillar", "/repos/core-api"]
+    }
+  ]
+}

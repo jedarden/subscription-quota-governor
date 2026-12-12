@@ -636,9 +636,9 @@ def reconcile(settings, desired, live):
                 pending.append(worker["worker_id"])
     elif len(live) < desired:
         measured = demand(settings)  # Revalidate actual work immediately before launch.
-        # Plan §26.5: each new elastic worker is seeded with the ready
-        # workspace having the fewest running workers, counted from live
-        # owned supervisors. The order spans the whole ready list -- a delta
+        # Each new elastic worker is seeded by NEEDLE Explore tier, then
+        # running workers counted from live owned supervisors. The order spans
+        # the whole ready list -- a delta
         # trimmed from the front would stack every launch on the first
         # route. Adoption restores its reviewed routing instead.
         running = {}
@@ -648,7 +648,8 @@ def reconcile(settings, desired, live):
                 continue
             route = str(Path(route).resolve())
             running[route] = running.get(route, 0) + 1
-        seeds = iter(seed_order(measured["ready"], running)[:desired - len(live)])
+        seeds = iter(seed_order(measured["ready"], running,
+                                settings["demand"].get("needle_config"))[:desired - len(live)])
         available = measured["ready"][:desired - len(live)]
         taken = {worker["worker_id"] for worker in live}
         candidates = []

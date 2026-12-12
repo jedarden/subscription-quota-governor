@@ -604,6 +604,27 @@ class ProductiveTests(unittest.TestCase):
                 adapter.actuate(s, 2)
             self.assertEqual(self.seed_routes(run), [str(idle_repo)])
 
+    def test_new_worker_prefers_configured_tier_over_idle_workspace(self):
+        with tempfile.TemporaryDirectory() as root:
+            s = self.settings(Path(root))
+            high, income = Path(root) / "core-api", Path(root) / "income-pillar"
+            high.mkdir()
+            income.mkdir()
+            config = Path(root) / "needle.yaml"
+            config.write_text(f"strands:\n  explore:\n    workspace_root: {root}\n"
+                              "    tiers:\n      - name: productive\n        workspaces: [core-*]\n"
+                              "      - name: filler\n        workspaces: [income-*]\n")
+            s["demand"]["needle_config"] = str(config)
+            live = [{"worker_id": "sg-codex-1", "workspace": str(high)}]
+            ready = [{"workspace": income, "id": "j1"},
+                     {"workspace": high, "id": "j2"}]
+            with patch.object(adapter, "workers", return_value=live), \
+                 patch.object(adapter, "demand", return_value={"ready": ready}), \
+                 patch.object(adapter.shutil, "which", return_value="/usr/bin/needle"), \
+                 patch.object(adapter, "run") as run:
+                adapter.actuate(s, 2)
+            self.assertEqual(self.seed_routes(run), [str(high)])
+
     def adoption_settings(self, root):
         settings = self.settings(root)
         settings["unit_dir"] = str(root / "units")
