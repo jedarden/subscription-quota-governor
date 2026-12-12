@@ -14,20 +14,20 @@ rollover apart from a stuck one.
 Every window (`five_hour`, `weekly`, or whatever the provider names it) has
 a `resets_at` timestamp. Two samples of the same window are only comparable
 -- and therefore only usable to estimate a burn rate -- when their
-`resets_at` values are **identical** (§9.3). A window's `resets_at` moving
-to a new value marks the start of a new generation; the controller
+`resets_at` values identify the same generation (§9.3). The controller
+tolerates up to 60 seconds of provider timestamp jitter. A larger change
+marks the start of a new generation; the controller
 deliberately does not try to reconcile or extrapolate across that boundary,
-it just starts learning fresh. This is a stricter check than "did enough
-time pass" -- it is byte-for-byte timestamp equality
-(`sample.resets_at == window.resets_at` in `src/controller.rs`).
+it just starts learning fresh. The comparison is
+`same_reset_generation` in `src/model.rs`.
 
 ## The three reasons you'll see across a rollover
 
 Every `decision` JSONL event carries each window's `reason`. Across a
 reset, an account with steady traffic normally walks through this sequence:
 
-1. **`paced_to_reset`** (steady state before the reset) -- two same-generation
-   samples exist, so the controller has an observed burn rate and is
+1. **`paced_to_reset`** (steady state before the reset) -- sufficient
+   same-generation samples exist, so the controller has an observed burn rate and is
    actively pacing toward the window's target.
 2. **`reset_due`** -- `window.resets_at <= now`: the reset time has passed
    according to `subgov`'s clock, but the provider is still reporting the
@@ -44,12 +44,20 @@ reset, an account with steady traffic normally walks through this sequence:
    so there is nothing to compute a rate from. The controller holds
    (`learning_burn_rate`) or requests `bootstrap_workers`
    (`bootstrap_burn_rate`) for exactly one cycle, then the *next* sample in
-   this same generation lets `paced_to_reset` resume.
+   this same generation lets a two-point policy resume `paced_to_reset`.
+   Rolling-window policies first need two measured worker-hours and two
+   reported usage increases in a new generation, even when their configured
+   lookback is longer.
 
 A window that never sees meaningful traffic can also land on
 **`no_observed_burn`**: two same-generation samples exist, but the
 resulting rate wasn't usable (see below) -- distinct from `reset_due` or
 `learning_burn_rate`, and not itself a rollover problem.
+
+**`insufficient_burn_history`** means the rolling lookback has not yet filled
+and its available same-generation span has fewer than two worker-hours or
+two reported usage increases. It holds the current worker count. A rolling
+window can return to `paced_to_reset` before the full lookback has elapsed.
 
 Watch `resets_at` in the `decision` event's per-window output directly --
 it is the ground truth for "has the generation actually changed yet,"
@@ -98,9 +106,9 @@ one of §9.4's usability conditions -- check, in order:
   fully idle; the next sample taken once workers are non-zero again
   becomes usable normally.
 
-`no_observed_burn` specifically means a same-generation pair *was* found
-but `estimate_burn_per_worker` rejected the resulting rate: non-finite, or
-`<= 0` (`src/controller.rs::estimate_burn_per_worker`). A `<= 0` rate from
+`no_observed_burn` means a same-generation rate was unusable: a flat
+series, a rejected interval, or a non-finite rate. In the two-point estimator,
+`estimate_burn_per_worker` rejects a non-finite or `<= 0` rate. A `<= 0` rate from
 a non-negative usage delta happens when the delta quantizes to exactly
 zero at the provider's reporting precision over the elapsed interval --
 §9.4's "a zero observed delta holds because quantized percentages do not
@@ -109,6 +117,9 @@ rate. This resolves itself once enough usage accumulates between samples
 to clear the provider's quantization step; widening
 `poll_interval_seconds` for that account is the operator lever if it
 recurs constantly, trading responsiveness for a larger per-sample delta.
+For rolling windows, inspect the aggregate history and its recorded worker
+counts before changing the poll interval. A stale gap, reset boundary, usage
+decrease, or zero-worker interval cannot contribute to an estimate.
 
 ## The weekly window plus banked resets
 

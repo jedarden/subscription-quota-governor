@@ -352,7 +352,10 @@ pub fn evaluate(
                     }) {
                         Some(sample) => {
                             match policy.burn_rate_window_seconds.map_or_else(
-                                || estimate_burn_per_worker(sample, window, snapshot.observed_at),
+                                || {
+                                    estimate_burn_per_worker(sample, window, snapshot.observed_at)
+                                        .map_or(BurnEstimate::NoObservedBurn, BurnEstimate::Rate)
+                                },
                                 |seconds| {
                                     estimate_window_burn(
                                         prior.aggregate_burn_history.get(&window.id),
@@ -364,7 +367,7 @@ pub fn evaluate(
                                     )
                                 },
                             ) {
-                                Some(per_worker) => {
+                                BurnEstimate::Rate(per_worker) => {
                                     burn_per_worker = Some(per_worker);
                                     let remaining_hours = window
                                         .resets_at
@@ -377,7 +380,12 @@ pub fn evaluate(
                                     let workers = workers_for_rate(required_rate, per_worker);
                                     (workers, "paced_to_reset")
                                 }
-                                None => (current_workers, "no_observed_burn"),
+                                BurnEstimate::InsufficientHistory => {
+                                    (current_workers, "insufficient_burn_history")
+                                }
+                                BurnEstimate::NoObservedBurn => {
+                                    (current_workers, "no_observed_burn")
+                                }
                             }
                         }
                         None if current_workers == 0 => {
@@ -918,9 +926,18 @@ fn estimate_burn_per_worker(
     (per_worker.is_finite() && per_worker > 0.0).then_some(per_worker)
 }
 
+#[derive(Debug, PartialEq)]
+enum BurnEstimate {
+    Rate(f64),
+    InsufficientHistory,
+    NoObservedBurn,
+}
+
 /// A rolling baseline is opt-in per window; ordinary windows retain the
-/// original two-point estimator. Reject missing intervals and attribution
-/// across resets, decreases or zero-worker intervals instead of guessing.
+/// original two-point estimator. A new generation can use its available
+/// history after two worker-hours and two reported usage increases. Reject
+/// missing intervals and attribution across resets, decreases or zero-worker
+/// intervals instead of guessing.
 fn estimate_window_burn(
     history: Option<&std::collections::VecDeque<AggregateBurnSample>>,
     window: &QuotaWindow,
@@ -928,13 +945,35 @@ fn estimate_window_burn(
     workers: u32,
     seconds: u64,
     stale_after_seconds: u64,
-) -> Option<f64> {
-    let cutoff =
-        observed_at.checked_sub_signed(Duration::try_seconds(seconds.try_into().ok()?)?)?;
-    let history = history?;
-    let first = history
+) -> BurnEstimate {
+    let Some(seconds) = i64::try_from(seconds).ok() else {
+        return BurnEstimate::NoObservedBurn;
+    };
+    let cutoff = observed_at.checked_sub_signed(Duration::seconds(seconds));
+    let Some(cutoff) = cutoff else {
+        return BurnEstimate::NoObservedBurn;
+    };
+    let Some(history) = history else {
+        return BurnEstimate::InsufficientHistory;
+    };
+    let generation_start = history
         .iter()
-        .rposition(|sample| sample.observed_at <= cutoff)?;
+        .position(|sample| same_reset_generation(sample.resets_at, window.resets_at))
+        .unwrap_or(history.len());
+    let Some(first_sample) = history.get(generation_start) else {
+        return BurnEstimate::InsufficientHistory;
+    };
+    let full_window = first_sample.observed_at <= cutoff;
+    let first = if full_window {
+        history
+            .iter()
+            .enumerate()
+            .skip(generation_start)
+            .rfind(|(_, sample)| sample.observed_at <= cutoff)
+            .map_or(generation_start, |(index, _)| index)
+    } else {
+        generation_start
+    };
     let current = AggregateBurnSample {
         observed_at,
         used_fraction: window.used_fraction,
@@ -945,27 +984,43 @@ fn estimate_window_burn(
     let mut previous: Option<&AggregateBurnSample> = None;
     let mut burned = 0.0;
     let mut worker_hours = 0.0;
+    let mut usage_steps = 0;
     for next in samples {
         if !same_reset_generation(next.resets_at, window.resets_at) {
-            return None;
+            return BurnEstimate::NoObservedBurn;
         }
         if let Some(prior) = previous {
             let elapsed = next.observed_at.signed_duration_since(prior.observed_at);
+            let Some(stale_after) = i64::try_from(stale_after_seconds).ok() else {
+                return BurnEstimate::NoObservedBurn;
+            };
             if elapsed < Duration::zero()
-                || elapsed > Duration::try_seconds(stale_after_seconds.try_into().ok()?)?
+                || elapsed > Duration::seconds(stale_after)
                 || next.used_fraction < prior.used_fraction
                 || prior.governed_workers == 0
             {
-                return None;
+                return BurnEstimate::NoObservedBurn;
             }
-            burned += next.used_fraction - prior.used_fraction;
+            let delta = next.used_fraction - prior.used_fraction;
+            usage_steps += u32::from(delta > 0.0);
+            burned += delta;
             worker_hours +=
                 elapsed.num_milliseconds() as f64 / 3_600_000.0 * f64::from(prior.governed_workers);
         }
         previous = Some(next);
     }
+    if burned <= 0.0 {
+        return BurnEstimate::NoObservedBurn;
+    }
+    if !full_window && (worker_hours < 2.0 || usage_steps < 2) {
+        return BurnEstimate::InsufficientHistory;
+    }
     let rate = burned / worker_hours;
-    (rate.is_finite() && rate > 0.0).then_some(rate)
+    if rate.is_finite() && rate > 0.0 {
+        BurnEstimate::Rate(rate)
+    } else {
+        BurnEstimate::NoObservedBurn
+    }
 }
 
 fn workers_for_rate(required_rate: f64, per_worker_rate: f64) -> u32 {
@@ -1122,14 +1177,7 @@ mod tests {
                 .desired_workers,
             0
         );
-        for mode in [
-            "gap",
-            "reset",
-            "decrease",
-            "zero_workers",
-            "flat",
-            "missing",
-        ] {
+        for mode in ["gap", "reset", "decrease", "zero_workers", "flat"] {
             let mut samples = history.clone();
             match mode {
                 "gap" => {
@@ -1145,16 +1193,133 @@ mod tests {
                         sample.used_fraction = 0.55;
                     }
                 }
-                "missing" => {
-                    samples.pop_front();
-                }
                 _ => unreachable!(),
             }
-            assert!(
-                estimate_window_burn(Some(&samples), &weekly, now, 1, 86400, 900).is_none(),
+            assert_eq!(
+                estimate_window_burn(Some(&samples), &weekly, now, 1, 86400, 900),
+                BurnEstimate::NoObservedBurn,
                 "{mode}"
             );
         }
+        history.pop_front();
+        assert!(matches!(
+            estimate_window_burn(Some(&history), &weekly, now, 1, 86400, 900),
+            BurnEstimate::Rate(_)
+        ));
+    }
+
+    #[test]
+    fn restarted_weekly_history_scales_once_then_holds_for_flat_or_short_history() {
+        let now = Utc::now();
+        let reset = now + Duration::hours(83);
+        let mut cfg = account();
+        cfg.fleet.max_workers = 6;
+        cfg.fleet.max_scale_up_per_cycle = 1;
+        cfg.utilization.target_utilization = Some(0.85);
+        let mut prior = AccountState::default();
+        let mut windows = Vec::new();
+        for id in ["seven_day", "weekly_all"] {
+            cfg.utilization.windows.insert(
+                id.into(),
+                WindowPolicy {
+                    burn_rate_window_seconds: Some(86400),
+                    ..Default::default()
+                },
+            );
+            let mut history: VecDeque<_> = (0..96)
+                .map(|index| AggregateBurnSample {
+                    observed_at: now - Duration::minutes((96 - index) * 5),
+                    used_fraction: match index {
+                        0..24 => 0.28,
+                        24..60 => 0.29,
+                        60..90 => 0.30,
+                        _ => 0.31,
+                    },
+                    resets_at: reset,
+                    governed_workers: 2,
+                })
+                .collect();
+            history.push_front(AggregateBurnSample {
+                observed_at: now - Duration::days(5),
+                used_fraction: 0.56,
+                resets_at: reset - Duration::days(7),
+                governed_workers: 2,
+            });
+            prior.aggregate_burn_history.insert(id.into(), history);
+            prior.windows.insert(
+                id.into(),
+                WindowSample {
+                    observed_at: now - Duration::minutes(5),
+                    used_fraction: 0.31,
+                    resets_at: reset,
+                    workers: 2,
+                },
+            );
+            windows.push(QuotaWindow {
+                id: id.into(),
+                used_fraction: 0.31,
+                resets_at: reset,
+                duration_minutes: Some(10_080),
+                reached: false,
+            });
+        }
+        let snapshot = QuotaSnapshot {
+            demand_summary: None,
+            observed_at: now,
+            fresh: true,
+            windows,
+            eligible_backlog_capacity: Some(8),
+            reset_credits: None,
+            backpressure: None,
+            saturation: None,
+            lane_starved: None,
+        };
+        let decision = evaluate("acct", &cfg, &snapshot, &prior, 2, now).unwrap();
+        assert_eq!(decision.desired_workers, 3); // one-worker step from a four-worker pace
+        for window in &decision.windows {
+            assert_eq!(window.reason, "paced_to_reset");
+            assert_eq!(window.desired_workers, 4);
+            assert!(window.observed_burn_per_worker_hour.unwrap() > 0.001);
+        }
+
+        let mut flat = prior.clone();
+        for history in flat.aggregate_burn_history.values_mut() {
+            for sample in history {
+                sample.used_fraction = 0.31;
+            }
+        }
+        let decision = evaluate("acct", &cfg, &snapshot, &flat, 2, now).unwrap();
+        assert_eq!(decision.desired_workers, 2);
+        assert!(decision
+            .windows
+            .iter()
+            .all(|w| w.reason == "no_observed_burn"));
+
+        let mut one_step = prior.clone();
+        for history in one_step.aggregate_burn_history.values_mut() {
+            for sample in history.iter_mut().filter(|s| s.resets_at == reset) {
+                sample.used_fraction = 0.30;
+            }
+        }
+        let decision = evaluate("acct", &cfg, &snapshot, &one_step, 2, now).unwrap();
+        assert_eq!(decision.desired_workers, 2);
+        assert!(decision
+            .windows
+            .iter()
+            .all(|w| w.reason == "insufficient_burn_history"));
+
+        let mut short = prior;
+        for history in short.aggregate_burn_history.values_mut() {
+            history.retain(|sample| sample.observed_at >= now - Duration::minutes(10));
+            history.front_mut().unwrap().used_fraction = 0.29;
+            history.back_mut().unwrap().used_fraction = 0.30;
+        }
+        let decision = evaluate("acct", &cfg, &snapshot, &short, 2, now).unwrap();
+        assert_eq!(decision.desired_workers, 2);
+        assert!(decision
+            .windows
+            .iter()
+            .all(|w| w.reason == "insufficient_burn_history"));
     }
 
     fn add_banked_burn_history(

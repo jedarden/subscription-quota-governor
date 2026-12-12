@@ -13,7 +13,11 @@ observed account usage over measured worker-hours, using the
 existing bounded aggregate history. Every interval must stay in the current
 reset generation, have a positive worker count, contain nondecreasing usage and
 span no more than `stale_after_seconds`. Missing history, a flat series or a bad
-interval produces a hold. Freshness, reset-due and reached-target checks still
+interval produces a hold. When the current generation is shorter than the
+configured lookback, the available span is usable after at least two measured
+worker-hours and two reported usage increases. Shorter evidence holds with
+`insufficient_burn_history`; a flat series holds with `no_observed_burn`.
+Freshness, reset-due and reached-target checks still
 run first. All observed usage is conservatively attributed to the governed fleet;
 interactive usage can reduce the target rather than grant extra capacity.
 

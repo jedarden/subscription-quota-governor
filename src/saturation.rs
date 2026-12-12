@@ -41,7 +41,11 @@ pub fn apply_zai_saturation(
     let quota_hold_only = decision.windows.iter().all(|window| {
         matches!(
             window.reason.as_str(),
-            "learning_burn_rate" | "no_observed_burn" | "bootstrap_burn_rate" | "below_ceiling"
+            "learning_burn_rate"
+                | "insufficient_burn_history"
+                | "no_observed_burn"
+                | "bootstrap_burn_rate"
+                | "below_ceiling"
         )
     });
     let quota_cap = if !decision.stale && quota_hold_only {
