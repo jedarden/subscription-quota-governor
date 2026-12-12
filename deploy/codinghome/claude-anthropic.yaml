@@ -9,7 +9,7 @@ accounts:
       path: /home/coding/.local/state/subgov/anthropic-productive-snapshot.json
     fleet:
       min_workers: 0
-      max_workers: 2
+      max_workers: 6
       bootstrap_workers: 1
       max_scale_up_per_cycle: 1
       max_scale_down_per_cycle: 1

@@ -5,7 +5,7 @@
   "host": "codinghome",
   "agent": "claude-print",
   "prefix": "sg-claude-anthropic-",
-  "max_workers": 2,
+  "max_workers": 6,
   "lane_label": "subgov-anthropic-productive",
   "heartbeat_dir": "/home/coding/.needle/state/heartbeats",
   "gate_health_dir": "/home/coding/.needle/state/gate-health",

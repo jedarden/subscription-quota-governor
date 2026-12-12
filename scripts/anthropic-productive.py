@@ -20,10 +20,11 @@ def main():
     parser.add_argument("value", nargs="?")
     args = parser.parse_args()
     settings = json.loads(Path(args.settings).read_text())
+    max_workers = settings.get("max_workers")
     if (settings.get("version") != 1 or settings.get("host") != "codinghome"
             or settings.get("agent") != "claude-print"
             or settings.get("prefix") != "sg-claude-anthropic-"
-            or settings.get("max_workers") != 2
+            or type(max_workers) is not int or not 1 <= max_workers <= 6
             or settings.get("lane_label") != "subgov-anthropic-productive"
             or settings.get("adopted_workers")):
         raise ValueError("unexpected Anthropic ownership")

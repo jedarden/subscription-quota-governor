@@ -2,8 +2,8 @@
 
 The maintained configuration is `deploy/codinghome/claude-anthropic.yaml`, installed
 at `~/.config/subgov/claude-anthropic.yaml`. A read-only publisher combines its native OAuth source with ready-bead demand;
-its existing state history remains in use. The owned fleet ceiling is two, matching NEEDLE's
-existing Anthropic provider limit. The minimum stays zero; neither a ceiling nor
+its existing state history remains in use. The owned fleet ceiling is six, matching the
+operator-approved Anthropic limit. The minimum stays zero; neither a ceiling nor
 available quota admits work.
 
 `utilization.windows.<id>.burn_rate_window_seconds` opts that window into a rolling
