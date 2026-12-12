@@ -596,12 +596,29 @@ class ReadyBeadsTests(unittest.TestCase):
             config = Path(temp) / 'needle.yaml'
             for case in cases:
                 with self.subTest(case=case['name']):
-                    config.write_text(demand.yaml.safe_dump({'strands': {'explore': {
-                        'workspace_root': case['workspace_root'], 'tiers': case['tiers']}}}))
+                    lines = ['strands:', '  explore:',
+                             f"    workspace_root: {case['workspace_root']}",
+                             '    tiers:' if case['tiers'] else '    tiers: []']
+                    for tier in case['tiers']:
+                        lines.append(f"      - name: {tier['name']}")
+                        lines.append('        workspaces:')
+                        lines.extend('          - ' + json.dumps(pattern)
+                                     for pattern in tier['workspaces'])
+                    config.write_text('\n'.join(lines) + '\n')
                     jobs = [{'id': str(index), 'workspace': route}
                             for index, route in enumerate(case['ready'])]
                     self.assertEqual(demand.seed_order(jobs, case['running'], config),
                                      case['expected'])
+
+    def test_seed_tiers_accepts_needle_inline_workspace_lists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / 'needle.yaml'
+            config.write_text('strands:\n  explore:\n    workspace_root: /repos\n'
+                              '    tiers:\n      - name: productive\n'
+                              '        workspaces: [core-*, /srv/priority]\n'
+                              "      - name: filler\n        workspaces: ['income-*']\n")
+            self.assertEqual(demand.seed_tiers(config),
+                             ('/repos', [['core-*', '/srv/priority'], ['income-*']]))
 
     def test_observe_publishes_seed_config_without_changing_backlog(self):
         with tempfile.TemporaryDirectory() as temp:

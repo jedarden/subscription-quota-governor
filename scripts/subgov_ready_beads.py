@@ -21,7 +21,6 @@ from pathlib import Path
 import re
 import subprocess
 import time
-import yaml
 
 from subgov_adapter_common import read_json
 
@@ -598,22 +597,111 @@ def seed_tiers(needle_config):
     """Read Explore's ordered tiers from the config named by demand settings."""
     if not needle_config:
         return str(Path.home()), []
-    with Path(needle_config).expanduser().open() as stream:
-        document = yaml.safe_load(stream)
-    if not isinstance(document, dict):
-        raise ValueError('invalid NEEDLE config')
-    explore = (document.get('strands') or {}).get('explore') or {}
-    if not isinstance(explore, dict):
-        raise ValueError('invalid NEEDLE Explore config')
-    root = explore.get('workspace_root', str(Path.home()))
-    tiers = explore.get('tiers') or []
-    if not isinstance(root, str) or not isinstance(tiers, list) or any(
-            not isinstance(tier, dict) or not isinstance(tier.get('name'), str)
-            or not isinstance(tier.get('workspaces'), list)
-            or not all(isinstance(pattern, str) for pattern in tier['workspaces'])
-            for tier in tiers):
-        raise ValueError('invalid NEEDLE Explore tiers')
-    return expand_seed_tilde(root), [tier['workspaces'] for tier in tiers]
+    path = Path(needle_config).expanduser()
+    fields = policy_fields(path, {('strands', 'explore', 'workspace_root')})
+    root = fields.get(('strands', 'explore', 'workspace_root'), str(Path.home()))
+    if not isinstance(root, str):
+        raise ValueError('invalid NEEDLE Explore workspace root')
+    return expand_seed_tilde(root), seed_tier_rows(path)
+
+
+def seed_tier_scalar(raw):
+    """Read a simple YAML tier string, including quoted glob characters."""
+    value = raw.split('#', 1)[0].strip()
+    if value.startswith('"'):
+        parsed = json.loads(value)
+    elif value.startswith("'"):
+        if not value.endswith("'"):
+            raise ValueError('invalid quoted NEEDLE tier scalar')
+        parsed = value[1:-1].replace("''", "'")
+    elif re.fullmatch(r'[A-Za-z0-9_./~:@+=*?\[\]!-]+', value) and not value.startswith('*'):
+        parsed = value
+    else:
+        raise ValueError('invalid NEEDLE tier scalar')
+    if not isinstance(parsed, str) or not parsed:
+        raise ValueError('invalid NEEDLE tier scalar')
+    return parsed
+
+
+def seed_tier_list(raw):
+    value = raw.split('#', 1)[0].strip()
+    if value == '[]':
+        return []
+    if not value.startswith('[') or not value.endswith(']'):
+        raise ValueError('invalid NEEDLE tier list')
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = [seed_tier_scalar(item) for item in value[1:-1].split(',')]
+    if not isinstance(parsed, list) or not all(isinstance(item, str) and item for item in parsed):
+        raise ValueError('invalid NEEDLE tier list')
+    return parsed
+
+
+def seed_tier_rows(path):
+    """Read only the ordered block-style tiers; reject unfamiliar tier YAML."""
+    tiers = None
+    stack = []
+    tier_indent = item_indent = workspaces_indent = None
+    current = None
+    for raw in Path(path).read_text().splitlines():
+        line = raw.lstrip(' ')
+        if not line or line.startswith('#'):
+            continue
+        indent = len(raw) - len(line)
+        if line.startswith('\t'):
+            raise ValueError('tab-indented NEEDLE config')
+        if tier_indent is not None:
+            if indent < tier_indent or (indent == tier_indent and not line.startswith('- ')):
+                tier_indent = item_indent = workspaces_indent = None
+                current = None
+            else:
+                if line.startswith('- ') and (item_indent is None or indent == item_indent):
+                    item_indent = indent
+                    current = {'name': None, 'workspaces': None}
+                    tiers.append(current)
+                    workspaces_indent = None
+                    line = line[2:]
+                elif line.startswith('- ') and current is not None and workspaces_indent is not None and indent >= workspaces_indent:
+                    current['workspaces'].append(seed_tier_scalar(line[2:]))
+                    continue
+                elif current is None or indent <= item_indent:
+                    raise ValueError('invalid NEEDLE tier layout')
+                match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?', line)
+                if not match:
+                    raise ValueError('invalid NEEDLE tier field')
+                key, value = match[1], (match[2] or '').strip()
+                if key == 'name':
+                    if current['name'] is not None:
+                        raise ValueError('duplicate NEEDLE tier name')
+                    current['name'] = seed_tier_scalar(value)
+                elif key == 'workspaces':
+                    if current['workspaces'] is not None:
+                        raise ValueError('duplicate NEEDLE tier workspaces')
+                    current['workspaces'] = seed_tier_list(value) if value else []
+                    workspaces_indent = None if value else indent
+                continue
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?', line)
+        if not match:
+            continue
+        key, value = match[1], (match[2] or '').strip()
+        node = tuple(item[1] for item in stack) + (key,)
+        if node == ('strands', 'explore', 'tiers'):
+            if tiers is not None:
+                raise ValueError('duplicate NEEDLE Explore tiers')
+            if value and value.split('#', 1)[0].strip() != '[]':
+                raise ValueError('invalid NEEDLE Explore tiers')
+            tiers = []
+            if not value or value.startswith('#'):
+                tier_indent = indent
+        stack.append((indent, key))
+    if tiers is None:
+        return []
+    if any(tier['name'] is None or tier['workspaces'] is None for tier in tiers):
+        raise ValueError('incomplete NEEDLE Explore tier')
+    return [tier['workspaces'] for tier in tiers]
 
 
 def expand_seed_tilde(value):
