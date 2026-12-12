@@ -16,7 +16,8 @@ span no more than `stale_after_seconds`. Missing history, a flat series or a bad
 interval produces a hold. When the current generation is shorter than the
 configured lookback, the available span is usable after at least two measured
 worker-hours and two reported usage increases. Shorter evidence holds with
-`insufficient_burn_history`; a flat series holds with `no_observed_burn`.
+`insufficient_burn_history`; a flat series with enough worker-hours holds with
+`no_observed_burn`.
 After a stale source gap, the estimator starts a new continuous span and
 applies the same minimum without attributing usage across the gap.
 Freshness, reset-due and reached-target checks still

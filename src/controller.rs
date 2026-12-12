@@ -1024,10 +1024,13 @@ fn estimate_window_burn(
         }
         previous = Some(next);
     }
+    if !full_window && worker_hours < 2.0 {
+        return BurnEstimate::InsufficientHistory;
+    }
     if burned <= 0.0 {
         return BurnEstimate::NoObservedBurn;
     }
-    if !full_window && (worker_hours < 2.0 || usage_steps < 2) {
+    if !full_window && usage_steps < 2 {
         return BurnEstimate::InsufficientHistory;
     }
     let rate = burned / worker_hours;
@@ -1348,6 +1351,18 @@ mod tests {
             history.retain(|sample| sample.observed_at >= now - Duration::minutes(10));
             history.front_mut().unwrap().used_fraction = 0.29;
             history.back_mut().unwrap().used_fraction = 0.30;
+        }
+        let decision = evaluate("acct", &cfg, &snapshot, &short, 2, now).unwrap();
+        assert_eq!(decision.desired_workers, 2);
+        assert!(decision
+            .windows
+            .iter()
+            .all(|w| w.reason == "insufficient_burn_history"));
+
+        for history in short.aggregate_burn_history.values_mut() {
+            for sample in history {
+                sample.used_fraction = 0.31;
+            }
         }
         let decision = evaluate("acct", &cfg, &snapshot, &short, 2, now).unwrap();
         assert_eq!(decision.desired_workers, 2);
