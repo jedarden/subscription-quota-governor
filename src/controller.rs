@@ -949,6 +949,9 @@ fn estimate_window_burn(
     let Some(seconds) = i64::try_from(seconds).ok() else {
         return BurnEstimate::NoObservedBurn;
     };
+    let Some(stale_after) = i64::try_from(stale_after_seconds).ok() else {
+        return BurnEstimate::NoObservedBurn;
+    };
     let cutoff = observed_at.checked_sub_signed(Duration::seconds(seconds));
     let Some(cutoff) = cutoff else {
         return BurnEstimate::NoObservedBurn;
@@ -963,16 +966,31 @@ fn estimate_window_burn(
     let Some(first_sample) = history.get(generation_start) else {
         return BurnEstimate::InsufficientHistory;
     };
+    // A publisher outage can leave old samples from this same generation in
+    // the ring. Start after the most recent stale gap; never bridge it when
+    // attributing usage to worker-hours.
+    let mut segment_start = generation_start;
+    let mut previous_at = first_sample.observed_at;
+    for (index, sample) in history.iter().enumerate().skip(generation_start + 1) {
+        if sample.observed_at.signed_duration_since(previous_at) > Duration::seconds(stale_after) {
+            segment_start = index;
+        }
+        previous_at = sample.observed_at;
+    }
+    if observed_at.signed_duration_since(previous_at) > Duration::seconds(stale_after) {
+        return BurnEstimate::InsufficientHistory;
+    }
+    let first_sample = &history[segment_start];
     let full_window = first_sample.observed_at <= cutoff;
     let first = if full_window {
         history
             .iter()
             .enumerate()
-            .skip(generation_start)
+            .skip(segment_start)
             .rfind(|(_, sample)| sample.observed_at <= cutoff)
-            .map_or(generation_start, |(index, _)| index)
+            .map_or(segment_start, |(index, _)| index)
     } else {
-        generation_start
+        segment_start
     };
     let current = AggregateBurnSample {
         observed_at,
@@ -991,9 +1009,6 @@ fn estimate_window_burn(
         }
         if let Some(prior) = previous {
             let elapsed = next.observed_at.signed_duration_since(prior.observed_at);
-            let Some(stale_after) = i64::try_from(stale_after_seconds).ok() else {
-                return BurnEstimate::NoObservedBurn;
-            };
             if elapsed < Duration::zero()
                 || elapsed > Duration::seconds(stale_after)
                 || next.used_fraction < prior.used_fraction
@@ -1177,14 +1192,9 @@ mod tests {
                 .desired_workers,
             0
         );
-        for mode in ["gap", "reset", "decrease", "zero_workers", "flat"] {
+        for mode in ["reset", "decrease", "zero_workers", "flat"] {
             let mut samples = history.clone();
             match mode {
-                "gap" => {
-                    samples.remove(1);
-                    samples.remove(1);
-                    samples.remove(1);
-                }
                 "reset" => samples[100].resets_at -= Duration::days(7),
                 "decrease" => samples[100].used_fraction = 0.1,
                 "zero_workers" => samples[100].governed_workers = 0,
@@ -1201,6 +1211,22 @@ mod tests {
                 "{mode}"
             );
         }
+        let mut after_gap = history.clone();
+        for _ in 0..3 {
+            after_gap.remove(1);
+        }
+        assert!(matches!(
+            estimate_window_burn(Some(&after_gap), &weekly, now, 1, 86400, 900),
+            BurnEstimate::Rate(_)
+        ));
+        let mut recent_gap = history.clone();
+        for _ in 0..4 {
+            recent_gap.pop_back();
+        }
+        assert_eq!(
+            estimate_window_burn(Some(&recent_gap), &weekly, now, 1, 86400, 900),
+            BurnEstimate::InsufficientHistory
+        );
         history.pop_front();
         assert!(matches!(
             estimate_window_burn(Some(&history), &weekly, now, 1, 86400, 900),
@@ -1245,6 +1271,15 @@ mod tests {
                 resets_at: reset - Duration::days(7),
                 governed_workers: 2,
             });
+            history.insert(
+                1,
+                AggregateBurnSample {
+                    observed_at: now - Duration::days(2),
+                    used_fraction: 0.10,
+                    resets_at: reset,
+                    governed_workers: 2,
+                },
+            );
             prior.aggregate_burn_history.insert(id.into(), history);
             prior.windows.insert(
                 id.into(),

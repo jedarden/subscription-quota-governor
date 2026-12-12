@@ -17,6 +17,8 @@ interval produces a hold. When the current generation is shorter than the
 configured lookback, the available span is usable after at least two measured
 worker-hours and two reported usage increases. Shorter evidence holds with
 `insufficient_burn_history`; a flat series holds with `no_observed_burn`.
+After a stale source gap, the estimator starts a new continuous span and
+applies the same minimum without attributing usage across the gap.
 Freshness, reset-due and reached-target checks still
 run first. All observed usage is conservatively attributed to the governed fleet;
 interactive usage can reduce the target rather than grant extra capacity.

@@ -58,6 +58,7 @@ resulting rate wasn't usable (see below) -- distinct from `reset_due` or
 and its available same-generation span has fewer than two worker-hours or
 two reported usage increases. It holds the current worker count. A rolling
 window can return to `paced_to_reset` before the full lookback has elapsed.
+The same minimum applies to the continuous history after a stale source gap.
 
 Watch `resets_at` in the `decision` event's per-window output directly --
 it is the ground truth for "has the generation actually changed yet,"
