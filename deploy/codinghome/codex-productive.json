@@ -37,7 +37,7 @@
     },
     {
       "worker_id": "codex-sol-rmp",
-      "agent": "codex-gpt-6-sol-xhigh",
+      "agent": "codex-gpt-6.2-sol-xhigh",
       "workspace": "/home/coding/jedarden.com",
       "unit": "needle-worker@codex-sol-rmp.service"
     },
