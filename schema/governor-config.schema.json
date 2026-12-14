@@ -494,7 +494,17 @@
         "enabled": { "type": "boolean" },
         "target_utilization": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
         "reserve_fraction": { "type": "number", "minimum": 0, "exclusiveMaximum": 1 },
-        "strategy": { "$ref": "#/$defs/strategy" }
+        "strategy": { "$ref": "#/$defs/strategy" },
+        "final_target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["within_seconds", "target_utilization"],
+          "description": "Raises this window's target once its reset is at most within_seconds away. Never lowers the ordinary target.",
+          "properties": {
+            "within_seconds": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+            "target_utilization": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        }
       }
     },
     "bankedResets": {

@@ -27,7 +27,10 @@ interactive usage can reduce the target rather than grant extra capacity.
 Weekly windows use 24 hours; the five-hour window uses 20 minutes. This prevents
 one quantized percentage point over five minutes from being interpreted as a
 sustained weekly rate while preserving independently measured short-window
-pacing. The 85% ceilings and 15% reserves are unchanged. Unknown windows inherit
+pacing. The 85% target and 15% reserve apply until 48 hours before the weekly reset.
+From then on `final_target` raises the target of both weekly windows to 98%, because
+quota left at the reset is lost (operator decision, 2026-12-14). It never lowers a
+target, and ready work and the worker ceiling still cap the fleet. Unknown windows inherit
 the default policy. The existing `weekly_scoped` exclusion remains specific to a
 different model; both `seven_day` and `weekly_all` remain enabled.
 

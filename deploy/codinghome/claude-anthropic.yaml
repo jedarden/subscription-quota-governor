@@ -60,8 +60,14 @@ accounts:
           burn_rate_window_seconds: 1200
         seven_day:
           burn_rate_window_seconds: 86400
+          final_target:
+            within_seconds: 172800
+            target_utilization: 0.98
         weekly_all:
           burn_rate_window_seconds: 86400
+          final_target:
+            within_seconds: 172800
+            target_utilization: 0.98
         weekly_scoped:
           enabled: false
 federation:

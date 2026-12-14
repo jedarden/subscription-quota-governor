@@ -323,12 +323,11 @@ pub fn evaluate(
         // Raising only weekly windows preserves ordinary policy for shorter
         // provider limits while preventing an account-level 90% target from
         // making a 100%-redemption threshold unreachable.
+        let policy_target = policy.target_at((window.resets_at - now).num_seconds());
         let target = if banked_available && is_weekly_window(window.duration_minutes) {
-            policy
-                .target
-                .max(config.banked_resets.redeem_at_utilization)
+            policy_target.max(config.banked_resets.redeem_at_utilization)
         } else {
-            policy.target
+            policy_target
         };
         let mut burn_per_worker = None;
         let (desired, reason) = if window.reached || window.used_fraction >= target {
@@ -2775,6 +2774,65 @@ mod tests {
         reached_flag: bool,
         expect_target: f64,
         expect_reason: &'static str,
+    }
+
+    #[test]
+    fn final_target_raises_the_target_only_near_the_reset() {
+        let now = Utc::now();
+        let within = Duration::hours(48);
+        // (account target, time to reset, used, expected target, expected reason)
+        let cases = [
+            (
+                0.85,
+                within + Duration::seconds(1),
+                0.90,
+                0.85,
+                "target_reached",
+            ),
+            (0.85, within, 0.90, 0.98, "below_ceiling"),
+            (0.85, Duration::hours(1), 0.90, 0.98, "below_ceiling"),
+            (0.85, Duration::hours(1), 0.98, 0.98, "target_reached"),
+            (0.99, Duration::hours(1), 0.98, 0.99, "below_ceiling"),
+        ];
+        for (account_target, remaining, used_fraction, target, reason) in cases {
+            let mut config = account();
+            config.utilization.target_utilization = Some(account_target);
+            config.utilization.strategy = Strategy::CeilingOnly;
+            config.utilization.windows.insert(
+                "weekly".into(),
+                WindowPolicy {
+                    final_target: Some(crate::config::FinalTarget {
+                        within_seconds: 172_800,
+                        target_utilization: 0.98,
+                    }),
+                    ..Default::default()
+                },
+            );
+            let snapshot = QuotaSnapshot {
+                demand_summary: None,
+                observed_at: now,
+                fresh: true,
+                windows: vec![QuotaWindow {
+                    id: "weekly".into(),
+                    used_fraction,
+                    resets_at: now + remaining,
+                    duration_minutes: Some(10_080),
+                    reached: false,
+                }],
+                eligible_backlog_capacity: None,
+                reset_credits: None,
+                backpressure: None,
+                saturation: None,
+                lane_starved: None,
+            };
+            let decision =
+                evaluate("test", &config, &snapshot, &AccountState::default(), 2, now).unwrap();
+            assert_eq!(
+                decision.windows[0].target_utilization, target,
+                "{remaining}"
+            );
+            assert_eq!(decision.windows[0].reason, reason, "{remaining}");
+        }
     }
 
     #[test]

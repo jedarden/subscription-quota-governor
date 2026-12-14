@@ -484,6 +484,19 @@ pub struct WindowPolicy {
     pub reserve_fraction: Option<f64>,
     #[serde(default)]
     pub strategy: Option<Strategy>,
+    /// Higher target for the end of the window, so a reserve kept for
+    /// interactive use is spent instead of being discarded at the reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_target: Option<FinalTarget>,
+}
+
+/// Raises a window's target once its reset is at most `within_seconds` away.
+/// It never lowers the ordinary target.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalTarget {
+    pub within_seconds: u64,
+    pub target_utilization: f64,
 }
 
 /// Policy for earned, one-shot quota resets such as Codex banked resets.
@@ -646,6 +659,11 @@ impl Config {
                     &format!("account {name} window {window}"),
                     false,
                 )?;
+                if let Some(end) = &policy.final_target {
+                    let context = format!("account {name} window {window}: final_target");
+                    validate_duration(end.within_seconds, &format!("{context}.within_seconds"))?;
+                    validate_target(Some(end.target_utilization), None, &context, true)?;
+                }
             }
             validate_source(&account.source, name)?;
             validate_fleet(&account.fleet, name)?;
@@ -788,6 +806,7 @@ impl UtilizationConfig {
             strategy: override_policy
                 .and_then(|p| p.strategy.clone())
                 .unwrap_or_else(|| self.strategy.clone()),
+            final_target: override_policy.and_then(|p| p.final_target.clone()),
         })
     }
 }
@@ -797,6 +816,19 @@ pub struct ResolvedPolicy {
     pub burn_rate_window_seconds: Option<u64>,
     pub target: f64,
     pub strategy: Strategy,
+    pub final_target: Option<FinalTarget>,
+}
+
+impl ResolvedPolicy {
+    /// The target in force `remaining_seconds` before the window resets.
+    pub fn target_at(&self, remaining_seconds: i64) -> f64 {
+        match &self.final_target {
+            Some(end) if remaining_seconds <= end.within_seconds as i64 => {
+                self.target.max(end.target_utilization)
+            }
+            _ => self.target,
+        }
+    }
 }
 
 fn validate_target(
@@ -1492,6 +1524,28 @@ fn validate_identifier_prefix(prefix: Option<&str>, context: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_target_parses_and_rejects_invalid_values() {
+        let parse = |end: &str| {
+            let yaml = config_with_utilization(&indent(&format!(
+                "reserve_fraction: 0.15\nwindows:\n  weekly:\n    final_target:\n      {end}"
+            )));
+            serde_yaml::from_str::<Config>(&yaml)
+                .map_err(anyhow::Error::from)
+                .and_then(|config| config.validate())
+        };
+        parse("within_seconds: 172800\n      target_utilization: 0.98").unwrap();
+        for invalid in [
+            "within_seconds: 0\n      target_utilization: 0.98",
+            "within_seconds: 172800\n      target_utilization: 1.01",
+            "within_seconds: 172800\n      target_utilization: 0",
+            "within_seconds: 172800",
+            "within_seconds: 172800\n      target_utilization: 0.98\n      extra: 1",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn reserve_becomes_target() {

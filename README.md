@@ -102,6 +102,17 @@ utilization:
       reserve_fraction: 0.20
 ```
 
+A window can also raise its target near the reset, so a reserve kept for interactive
+use is spent instead of lost. It never lowers the ordinary target:
+
+```yaml
+  windows:
+    weekly:
+      final_target:
+        within_seconds: 172800   # the last 48 hours
+        target_utilization: 0.98
+```
+
 An override may also set `enabled: false`. Unlisted windows inherit the account
 default. Every observed window is evaluated independently and the smallest
 worker target wins, so a weekly limit can constrain a five-hour window and vice

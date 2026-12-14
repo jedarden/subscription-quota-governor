@@ -9,6 +9,12 @@ versioned config-schema contract; see
 
 ## [Unreleased]
 
+### Added
+
+- Optional per-window `final_target`, which raises the utilization target within a
+  set time of the reset. Codinghome's Anthropic weekly windows use 98% for the last
+  48 hours.
+
 ### Fixed
 
 - Demand refresh resilience (subgov-bceb936a): failed ready-bead refreshes now
