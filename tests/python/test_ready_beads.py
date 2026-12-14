@@ -78,6 +78,26 @@ class ReadyBeadsTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ['bead', 'list', '--ready', '--json', '--limit', '999999'])
             self.assertEqual(run.call_args.kwargs['cwd'], str(route))
 
+    def test_infra_topic_is_ready_unless_a_reserved_marker_is_present(self):
+        with tempfile.TemporaryDirectory() as temp:
+            route = self.workspace(Path(temp))
+            base = {'status': 'open', 'assignee': None, 'title': 'Repair cluster setup',
+                    'description': 'Review needle dispatch in this workspace.'}
+            issues = [
+                {**base, 'id': 'infra-only', 'labels': [' InFrA ']},
+                {**base, 'id': 'infra-reserved', 'labels': ['infra', 'needle-internal']},
+                {**base, 'id': 'infra-marker', 'labels': ['infra'],
+                 'description': '## Scanner Finding\nTest failed'},
+            ]
+            with patch.object(demand, 'dispatch_health', self.admitted), \
+                    patch.object(demand, 'ready_issues', return_value=issues):
+                measured = demand.observe(self.settings(route))
+            self.assertEqual([job['id'] for job in measured['ready']], ['infra-only'])
+            self.assertEqual(measured['eligible_backlog_capacity'], 1)
+            self.assertEqual({row['id']: row['reason'] for row in measured['blocked']},
+                             {'infra-reserved': 'native_internal_artifact',
+                              'infra-marker': 'native_internal_artifact'})
+
     def test_nonready_native_rows_never_become_capacity(self):
         with tempfile.TemporaryDirectory() as temp:
             route = self.workspace(Path(temp))

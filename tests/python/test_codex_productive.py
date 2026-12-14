@@ -49,7 +49,13 @@ class ProductiveTests(unittest.TestCase):
         ordinary = {"status": "open", "assignee": None, "labels": [], "title": "Repair contract pin",
                     "description": "Verify installed version and update the compatibility tests."}
         self.assertTrue(adapter.allowed(ordinary, adapter.current_time()))
-        for change in [{"labels": ["infra"]}, {"labels": ["fingerprint:123"]},
+        self.assertTrue(adapter.allowed({**ordinary, "labels": ["infra"]}, adapter.current_time()))
+        self.assertTrue(adapter.allowed({**ordinary, "labels": ["infra"],
+                                         "description": "Review needle dispatch in this workspace."},
+                                        adapter.current_time()))
+        for change in [{"labels": ["fingerprint:123"]}, {"labels": ["needle-internal"]},
+                       {"labels": ["infra", "alert"]},
+                       {"labels": ["infra"], "description": "## Scanner Finding\nTest failed"},
                        {"description": "## Scanner Finding\nTest failed"},
                        {"description": "Re-verify DEFAULT_EXCLUDE_LABELS against the installed version."},
                        {"title": "Starvation alert", "description": "Open beads exist in this workspace."},

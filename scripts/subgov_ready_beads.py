@@ -374,18 +374,21 @@ def query_ready(route, timeout=DEFAULT_READY_TIMEOUT):
 
 
 def native_internal_artifact(issue):
-    # Match NEEDLE src/internal.rs (75267dbf), shared by Pluck and Explore.
+    # Match NEEDLE src/internal.rs (e3d4a495), shared by Pluck and Explore.
     # bead --ready does not project this additional native dispatch boundary.
     labels = {label.strip().lower() for label in issue.get("labels", [])}
-    internal = {"alert", "crash", "starvation", "knot-starvation", "pluck-starvation",
+    internal = {"needle-internal", "alert", "crash", "starvation", "knot-starvation", "pluck-starvation",
                 "gate-broken", "generation-ratio", "pulse-finding", "unravel-proposal",
-                "worker-failure", "worker-loop", "infra"}
+                "worker-failure", "worker-loop"}
     if labels & internal or any(label.startswith("fingerprint:") for label in labels):
         return True
     body = (issue.get("description") or "").lower()
     if any(marker in body for marker in ["## agent crash report", "## gate execution error",
             "## worker failure", "## live worker loop detected", "## scanner finding", "## alternative for:"]):
         return True
+    # NEEDLE treats infra as a topic label and skips legacy text matching for it.
+    if "infra" in labels:
+        return False
     if not body.strip():
         return False
     title = (issue.get("title") or "").lower()
