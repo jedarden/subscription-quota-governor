@@ -58,6 +58,15 @@ accounts:
       minimum_sample_seconds: 240
       windows:
         codex.primary:
+          minimum_duration_minutes: 8640
+          target_utilization: 0.97
+          burn_rate_window_seconds: 86400
+          final_target:
+            within_seconds: 21600
+            target_utilization: 1.0
+            catch_up: true
+        codex.secondary:
+          minimum_duration_minutes: 8640
           target_utilization: 0.97
           burn_rate_window_seconds: 86400
           final_target:

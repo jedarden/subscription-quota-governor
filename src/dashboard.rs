@@ -484,21 +484,31 @@ fn window_card(
     if !valid_sample(sample) {
         return None;
     }
-    let policy = account.utilization.policy_for(id)?;
-    let target = if account.banked_resets.enabled
+    let duration = snapshot.and_then(|snapshot| {
+        snapshot
+            .windows
+            .iter()
+            .find(|window| window.id == id)?
+            .duration_minutes
+    });
+    let policy = account.utilization.policy_for(id, duration)?;
+    let remaining_seconds = (sample.resets_at - now).num_seconds();
+    let policy_target = policy.target_at(remaining_seconds);
+    let holding_reserve = policy
+        .final_target
+        .as_ref()
+        .is_some_and(|end| end.catch_up && remaining_seconds > end.within_seconds as i64);
+    let target = if !holding_reserve
+        && account.banked_resets.enabled
+        && duration.is_some_and(|minutes| minutes >= 6 * 24 * 60)
         && snapshot.is_some_and(|s| {
             s.reset_credits
                 .as_ref()
                 .is_some_and(|c| c.available_count > 0)
-                && s.windows
-                    .iter()
-                    .any(|w| w.id == id && w.duration_minutes.is_some_and(|m| m >= 6 * 24 * 60))
         }) {
-        policy
-            .target
-            .max(account.banked_resets.redeem_at_utilization)
+        policy_target.max(account.banked_resets.redeem_at_utilization)
     } else {
-        policy.target
+        policy_target
     };
     let lookback = policy.burn_rate_window_seconds.unwrap_or(3600);
     let age = age_seconds(now, sample.observed_at);

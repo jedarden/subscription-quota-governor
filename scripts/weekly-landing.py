@@ -18,7 +18,7 @@ def journal_time(value):
     return value.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def landing(reset, samples):
+def landing(reset, samples, first_post_reset):
     if not samples:
         return {"verdict": "no_samples"}
 
@@ -42,6 +42,7 @@ def landing(reset, samples):
         "first_at_least_99_percent": first_99,
         "first_full": first_full,
         "first_catch_up": catch_up,
+        "first_post_reset": first_post_reset,
         "first_sample_at": samples[0]["observed_at"],
         "seconds_of_generation_observed": int(
             (reset - utc(samples[0]["observed_at"])).total_seconds()),
@@ -65,6 +66,7 @@ def main():
     if result.returncode and (result.returncode != 1 or result.stderr or result.stdout):
         raise SystemExit(result.stderr.strip() or f"journalctl exited {result.returncode}")
     by_window = {window: [] for window in args.windows}
+    post_reset = {}
     for line in result.stdout.splitlines():
         event = json.loads(line)
         decision = event["decision"]
@@ -74,7 +76,16 @@ def main():
         for window in decision["windows"]:
             window_id = window["id"]
             window_reset = utc(window["resets_at"])
-            if (window_id not in by_window or observed_at > window_reset
+            if window_id not in by_window:
+                continue
+            if (observed_at >= args.reset
+                    and window_reset > args.reset + timedelta(seconds=90)):
+                post_reset.setdefault(window_id, {
+                    "observed_at": observed_at.isoformat(),
+                    "resets_at": window_reset.isoformat(),
+                    "used_fraction": window["used_fraction"],
+                })
+            if (observed_at > window_reset
                     or abs(window_reset - args.reset) > timedelta(seconds=90)):
                 continue
             by_window[window_id].append({
@@ -92,7 +103,8 @@ def main():
         "event": "weekly_landing",
         "unit": args.unit,
         "reset": args.reset.isoformat(),
-        "windows": {window: landing(args.reset, samples) for window, samples in by_window.items()},
+        "windows": {window: landing(args.reset, samples, post_reset.get(window))
+                    for window, samples in by_window.items()},
     }))
 
 

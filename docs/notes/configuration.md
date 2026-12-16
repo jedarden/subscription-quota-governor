@@ -17,7 +17,9 @@ An account must set exactly one of:
 Window entries inherit the account target and strategy. An entry can replace the
 target, replace it with a reserve, select a strategy, or set `enabled: false`.
 Unknown/unlisted provider windows inherit account policy so a newly introduced
-limit is conservative by default.
+limit is conservative by default. An override can require `minimum_duration_minutes`
+when a provider uses the same window ID for different lengths. If the reported
+duration is shorter or missing, the window inherits account policy.
 
 `linear_to_reset` computes:
 

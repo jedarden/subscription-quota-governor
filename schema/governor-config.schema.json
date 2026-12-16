@@ -485,6 +485,11 @@
       "description": "validate_target(..., required=false): a window override may set at most one of target_utilization/reserve_fraction, and either or both may be entirely absent (inherits the account-level policy).",
       "not": { "required": ["target_utilization", "reserve_fraction"] },
       "properties": {
+        "minimum_duration_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Inherit account policy unless the source reports a window at least this long."
+        },
         "burn_rate_window_seconds": {
           "type": "integer",
           "minimum": 1,

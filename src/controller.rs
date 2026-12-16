@@ -317,7 +317,10 @@ pub fn evaluate(
     let mut decisions = Vec::new();
     let mut reserve_reached = false;
     for window in &snapshot.windows {
-        let Some(policy) = config.utilization.policy_for(&window.id) else {
+        let Some(policy) = config
+            .utilization
+            .policy_for(&window.id, window.duration_minutes)
+        else {
             continue;
         };
         // A banked-reset generation should be consumed before it is replaced.
@@ -2964,6 +2967,37 @@ mod tests {
         let capped = evaluate("test", &config, &snapshot, &prior, 0, now).unwrap();
         assert_eq!(capped.binding_window.as_deref(), Some("five_hour"));
         assert_eq!(capped.desired_workers, 0);
+    }
+
+    #[test]
+    fn codex_catch_up_follows_the_weekly_duration() {
+        let config: Config =
+            serde_yaml::from_str(include_str!("../deploy/codinghome/codex.yaml")).unwrap();
+        let now = Utc::now();
+        let reset = now + Duration::hours(2);
+        let mut snapshot = snapshot_with_weekly_window(now, reset, 0.97);
+        snapshot.windows[0].id = "codex.secondary".into();
+        snapshot.windows.push(QuotaWindow {
+            id: "codex.primary".into(),
+            used_fraction: 0.95,
+            resets_at: now + Duration::hours(1),
+            duration_minutes: Some(300),
+            reached: false,
+        });
+        let decision = evaluate(
+            "codex",
+            &config.accounts["codex"],
+            &snapshot,
+            &AccountState::default(),
+            0,
+            now,
+        )
+        .unwrap();
+        assert_eq!(decision.windows[0].reason, "final_target_catch_up");
+        assert_eq!(decision.windows[0].target_utilization, 1.0);
+        assert_eq!(decision.windows[1].reason, "target_reached");
+        assert_eq!(decision.windows[1].target_utilization, 0.95);
+        assert_eq!(decision.desired_workers, 0);
     }
 
     fn catch_up_account() -> AccountConfig {

@@ -7,10 +7,11 @@ downward step, provider short-window constraints, source freshness, and manual
 redemption boundary. Missing demand holds; known no-work drains safely. A busy
 worker is retained until it is task-free, fresh, and child-free.
 
-`codex.primary` paces to 97% by six hours before the weekly reset using a
+The reported weekly Codex window paces to 97% by six hours before reset using a
 rolling 24-hour burn estimate. In the final six hours it targets 100% and
 requests full productive capacity below that target, even with no banked
-credits or measured burn. Demand may limit the actual landing.
+credits or measured burn. The policy follows the reported duration whether the
+weekly limit arrives as primary or secondary. Demand may limit the actual landing.
 
 `codex-productive.json` declares the owned pool and ready-bead workspace scope.
 The shared adapter reads NEEDLE's native ready frontier, retaining human,

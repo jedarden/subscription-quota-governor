@@ -473,6 +473,9 @@ pub enum StaleBehavior {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowPolicy {
+    /// Apply this override only when the source reports a long enough window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_duration_minutes: Option<u64>,
     /// Opt-in rolling measured worker-hour baseline for quantized windows.
     #[serde(default)]
     pub burn_rate_window_seconds: Option<u64>,
@@ -651,6 +654,11 @@ impl Config {
                 validate_backpressure(backpressure, name)?;
             }
             for (window, policy) in &account.utilization.windows {
+                if policy.minimum_duration_minutes == Some(0) {
+                    bail!(
+                        "account {name} window {window}: minimum_duration_minutes must be positive"
+                    );
+                }
                 if policy.burn_rate_window_seconds.is_some_and(|seconds| {
                     seconds < account.utilization.minimum_sample_seconds
                         || seconds > i64::MAX as u64
@@ -793,8 +801,12 @@ fn rewrite_actuator_prefix(actuator: &mut ActuatorConfig, host_id: &str) {
 }
 
 impl UtilizationConfig {
-    pub fn policy_for(&self, id: &str) -> Option<ResolvedPolicy> {
-        let override_policy = self.windows.get(id);
+    pub fn policy_for(&self, id: &str, duration_minutes: Option<u64>) -> Option<ResolvedPolicy> {
+        let override_policy = self.windows.get(id).filter(|policy| {
+            policy
+                .minimum_duration_minutes
+                .is_none_or(|minimum| duration_minutes.is_some_and(|duration| duration >= minimum))
+        });
         if override_policy.and_then(|p| p.enabled) == Some(false) {
             return None;
         }
@@ -1564,7 +1576,7 @@ mod tests {
             zai_saturation: None,
             windows: BTreeMap::new(),
         };
-        assert_eq!(config.policy_for("weekly").unwrap().target, 0.85);
+        assert_eq!(config.policy_for("weekly", None).unwrap().target, 0.85);
     }
 
     #[test]
@@ -2129,7 +2141,7 @@ accounts:
         let cfg: Config = serde_yaml::from_str(&yaml).unwrap();
         assert!(cfg.accounts["acct"]
             .utilization
-            .policy_for("weekly")
+            .policy_for("weekly", None)
             .unwrap()
             .burn_rate_window_seconds
             .is_none());
