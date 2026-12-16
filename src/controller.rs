@@ -315,6 +315,7 @@ pub fn evaluate(
             .as_ref()
             .is_some_and(|credits| credits.available_count > 0);
     let mut decisions = Vec::new();
+    let mut reserve_reached = false;
     for window in &snapshot.windows {
         let Some(policy) = config.utilization.policy_for(&window.id) else {
             continue;
@@ -323,17 +324,28 @@ pub fn evaluate(
         // Raising only weekly windows preserves ordinary policy for shorter
         // provider limits while preventing an account-level 90% target from
         // making a 100%-redemption threshold unreachable.
-        let policy_target = policy.target_at((window.resets_at - now).num_seconds());
-        let target = if banked_available && is_weekly_window(window.duration_minutes) {
+        let remaining = window.resets_at - now;
+        let policy_target = policy.target_at(remaining.num_seconds());
+        let catch_up = policy.final_target.as_ref().filter(|end| end.catch_up);
+        let reserve_phase =
+            catch_up.filter(|end| remaining.num_seconds() > end.within_seconds as i64);
+        let target = if banked_available
+            && reserve_phase.is_none()
+            && is_weekly_window(window.duration_minutes)
+        {
             policy_target.max(config.banked_resets.redeem_at_utilization)
         } else {
             policy_target
         };
+        reserve_reached |=
+            reserve_phase.is_some() && (window.reached || window.used_fraction >= target);
         let mut burn_per_worker = None;
         let (desired, reason) = if window.reached || window.used_fraction >= target {
             (fleet.min_workers, "target_reached")
         } else if window.resets_at <= now {
             (current_workers, "reset_due")
+        } else if catch_up.is_some() && reserve_phase.is_none() {
+            (fleet.max_workers, "final_target_catch_up")
         } else {
             match policy.strategy {
                 Strategy::CeilingOnly => (fleet.max_workers, "below_ceiling"),
@@ -368,16 +380,19 @@ pub fn evaluate(
                             ) {
                                 BurnEstimate::Rate(per_worker) => {
                                     burn_per_worker = Some(per_worker);
-                                    let remaining_hours = window
-                                        .resets_at
-                                        .signed_duration_since(now)
-                                        .num_milliseconds()
-                                        as f64
-                                        / 3_600_000.0;
+                                    let pace_time = reserve_phase.map_or(remaining, |end| {
+                                        remaining
+                                            - chrono::Duration::seconds(end.within_seconds as i64)
+                                    });
+                                    let remaining_hours =
+                                        pace_time.num_milliseconds() as f64 / 3_600_000.0;
                                     let required_rate =
                                         (target - window.used_fraction) / remaining_hours;
                                     let workers = workers_for_rate(required_rate, per_worker);
                                     (workers, "paced_to_reset")
+                                }
+                                _ if reserve_phase.is_some() => {
+                                    (fleet.max_workers, "probe_reserve_pace")
                                 }
                                 BurnEstimate::InsufficientHistory => {
                                     (current_workers, "insufficient_burn_history")
@@ -386,6 +401,9 @@ pub fn evaluate(
                                     (current_workers, "no_observed_burn")
                                 }
                             }
+                        }
+                        None if reserve_phase.is_some() => {
+                            (fleet.max_workers, "probe_reserve_pace")
                         }
                         None if current_workers == 0 => {
                             (fleet.bootstrap_workers, "bootstrap_burn_rate")
@@ -430,6 +448,7 @@ pub fn evaluate(
                 .is_some_and(|window| !is_weekly_window(window.duration_minutes))
     });
     let raw_desired = match &banked_resets {
+        _ if reserve_reached => ordinary_desired,
         Some(plan) if plan.manual_redemption_recommended => plan.desired_workers,
         Some(plan) if config.banked_resets.full_speed => {
             // A productive-work target replaces burn-rate learning, but a
@@ -2804,6 +2823,7 @@ mod tests {
                     final_target: Some(crate::config::FinalTarget {
                         within_seconds: 172_800,
                         target_utilization: 0.98,
+                        catch_up: false,
                     }),
                     ..Default::default()
                 },
@@ -2832,6 +2852,158 @@ mod tests {
                 "{remaining}"
             );
             assert_eq!(decision.windows[0].reason, reason, "{remaining}");
+        }
+    }
+
+    #[test]
+    fn final_target_catch_up_paces_to_the_reserve_then_stops_tapering() {
+        let now = Utc::now();
+        let reset = now + Duration::hours(12);
+        let config = catch_up_account();
+        let mut snapshot = snapshot_with_weekly_window(now, reset, 0.94);
+        let mut prior = AccountState::default();
+        prior.windows.insert(
+            "weekly".into(),
+            WindowSample {
+                observed_at: now - Duration::hours(1),
+                resets_at: reset,
+                used_fraction: 0.935,
+                workers: 4,
+            },
+        );
+
+        let paced = evaluate("test", &config, &snapshot, &prior, 4, now).unwrap();
+        // 3 points over the 6 hours to the reserve, at 0.125 points per worker-hour.
+        assert_eq!(paced.windows[0].desired_workers, 4);
+        assert_eq!(paced.windows[0].reason, "paced_to_reset");
+
+        prior.windows.get_mut("weekly").unwrap().used_fraction = 0.94;
+        let probe = evaluate("test", &config, &snapshot, &prior, 4, now).unwrap();
+        assert_eq!(probe.windows[0].reason, "probe_reserve_pace");
+        assert!(probe.desired_workers > 4);
+
+        snapshot.windows[0].used_fraction = 0.97;
+        let before = reset - Duration::hours(6) - Duration::seconds(1);
+        snapshot.observed_at = before;
+        let reserve = evaluate("test", &config, &snapshot, &prior, 4, before).unwrap();
+        assert_eq!(reserve.windows[0].target_utilization, 0.97);
+        assert_eq!(reserve.windows[0].desired_workers, 0);
+
+        for remaining in [Duration::hours(6), Duration::minutes(10)] {
+            let now = reset - remaining;
+            snapshot.observed_at = now;
+            let catch_up = evaluate("test", &config, &snapshot, &prior, 4, now).unwrap();
+            assert_eq!(catch_up.windows[0].target_utilization, 1.0);
+            assert_eq!(catch_up.windows[0].reason, "final_target_catch_up");
+            assert_eq!(
+                catch_up.windows[0].desired_workers,
+                config.fleet.max_workers
+            );
+            assert!(catch_up.desired_workers > 4);
+        }
+
+        snapshot.eligible_backlog_capacity = Some(2);
+        let limited =
+            evaluate("test", &config, &snapshot, &prior, 2, snapshot.observed_at).unwrap();
+        assert_eq!(limited.desired_workers, 2);
+        snapshot.fresh = false;
+        let stale = evaluate("test", &config, &snapshot, &prior, 2, snapshot.observed_at).unwrap();
+        assert!(stale.stale);
+        assert_eq!(stale.desired_workers, 2);
+
+        snapshot.fresh = true;
+        snapshot.eligible_backlog_capacity = None;
+        snapshot.windows[0].used_fraction = 1.0;
+        let reached =
+            evaluate("test", &config, &snapshot, &prior, 2, snapshot.observed_at).unwrap();
+        assert_eq!(reached.windows[0].reason, "target_reached");
+        assert_eq!(reached.windows[0].desired_workers, 0);
+
+        snapshot.windows[0].used_fraction = 0.97;
+        let due = evaluate("test", &config, &snapshot, &prior, 2, reset).unwrap();
+        assert_eq!(due.windows[0].reason, "reset_due");
+    }
+
+    #[test]
+    fn final_target_catch_up_preserves_reserve_with_banked_credits_and_short_limit() {
+        let now = Utc::now();
+        let reset = now + Duration::hours(7);
+        let mut config = catch_up_account();
+        config.banked_resets.enabled = true;
+        config.banked_resets.full_speed = true;
+        let mut snapshot = snapshot_with_weekly_window(now, reset, 0.97);
+        snapshot.eligible_backlog_capacity = Some(config.fleet.max_workers);
+        snapshot.reset_credits = Some(ResetCreditsSnapshot {
+            available_count: 1,
+            credits: None,
+        });
+        let prior = AccountState::default();
+
+        let reserved = evaluate("test", &config, &snapshot, &prior, 0, now).unwrap();
+        assert_eq!(reserved.windows[0].target_utilization, 0.97);
+        assert_eq!(reserved.desired_workers, 0);
+        assert!(
+            !reserved
+                .banked_resets
+                .unwrap()
+                .manual_redemption_recommended
+        );
+
+        let now = now + Duration::hours(1);
+        snapshot.observed_at = now;
+        let catch_up = evaluate("test", &config, &snapshot, &prior, 0, now).unwrap();
+        assert!(catch_up.desired_workers > 0);
+
+        snapshot.windows.push(QuotaWindow {
+            id: "five_hour".into(),
+            used_fraction: 1.0,
+            resets_at: now + Duration::hours(1),
+            duration_minutes: Some(300),
+            reached: true,
+        });
+        let capped = evaluate("test", &config, &snapshot, &prior, 0, now).unwrap();
+        assert_eq!(capped.binding_window.as_deref(), Some("five_hour"));
+        assert_eq!(capped.desired_workers, 0);
+    }
+
+    fn catch_up_account() -> AccountConfig {
+        let mut config = account();
+        config.utilization.windows.insert(
+            "weekly".into(),
+            WindowPolicy {
+                target_utilization: Some(0.97),
+                final_target: Some(FinalTarget {
+                    within_seconds: 21_600,
+                    target_utilization: 1.0,
+                    catch_up: true,
+                }),
+                ..Default::default()
+            },
+        );
+        config
+    }
+
+    fn snapshot_with_weekly_window(
+        observed_at: DateTime<Utc>,
+        resets_at: DateTime<Utc>,
+        used_fraction: f64,
+    ) -> QuotaSnapshot {
+        QuotaSnapshot {
+            observed_at,
+            fresh: true,
+            windows: vec![QuotaWindow {
+                id: "weekly".into(),
+                used_fraction,
+                resets_at,
+                duration_minutes: Some(10_080),
+                reached: false,
+            }],
+            eligible_backlog_capacity: None,
+            reset_credits: None,
+            backpressure: None,
+            saturation: None,
+            lane_starved: None,
+            demand_summary: None,
         }
     }
 

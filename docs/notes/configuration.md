@@ -39,6 +39,15 @@ without inventing a burn rate.
 Provider percentages may be quantized. A zero delta causes a hold, not a scale
 up, because the governor cannot prove that capacity is free.
 
+A window can set `final_target.within_seconds` and `final_target.target_utilization`
+to raise its target before reset. With `final_target.catch_up: true`, linear
+pacing aims for the ordinary target by the start of that final period. With a
+fresh sample and no usable burn history, the controller requests the window's
+worker cap while below the ordinary target. At the final period it requests that
+cap until reaching the final target, regardless of measured burn. Other enabled
+windows, demand, host admission and fleet step limits still constrain actuation.
+Banked reset credits cannot override the ordinary ceiling before the final period.
+
 ## Sources
 
 ### `anthropic_oauth`

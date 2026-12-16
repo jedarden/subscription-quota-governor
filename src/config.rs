@@ -497,6 +497,10 @@ pub struct WindowPolicy {
 pub struct FinalTarget {
     pub within_seconds: u64,
     pub target_utilization: f64,
+    /// Pace to the ordinary target before this period, then use all available
+    /// workers to reach the final target.
+    #[serde(default)]
+    pub catch_up: bool,
 }
 
 /// Policy for earned, one-shot quota resets such as Codex banked resets.

@@ -13,7 +13,7 @@ observed account usage over measured worker-hours, using the
 existing bounded aggregate history. Every interval must stay in the current
 reset generation, have a positive worker count, contain nondecreasing usage and
 span no more than `stale_after_seconds`. Missing history, a flat series or a bad
-interval produces a hold. When the current generation is shorter than the
+interval produces a hold during ordinary pacing. When the current generation is shorter than the
 configured lookback, the available span is usable after at least two measured
 worker-hours and two reported usage increases. Shorter evidence holds with
 `insufficient_burn_history`; a flat series with enough worker-hours holds with
@@ -27,12 +27,11 @@ interactive usage can reduce the target rather than grant extra capacity.
 Weekly windows use 24 hours; the five-hour window uses 20 minutes. This prevents
 one quantized percentage point over five minutes from being interpreted as a
 sustained weekly rate while preserving independently measured short-window
-pacing. The 85% target and 15% reserve apply until 48 hours before the weekly reset.
-From then on `final_target` raises the target of both weekly windows to 98%, because
-quota left at the reset is lost (operator decision, 2026-12-14). It never lowers a
-target, and ready work and the worker ceiling still cap the fleet. Unknown windows inherit
-the default policy. The existing `weekly_scoped` exclusion remains specific to a
-different model; both `seven_day` and `weekly_all` remain enabled.
+pacing. `seven_day` and `weekly_all` pace to 97% by six hours before reset.
+During those final six hours they target 100% and request full capacity while
+quota remains. Before then the 3% reserve leaves interactive headroom.
+The five-hour window and unknown windows inherit the 85% target. The
+`weekly_scoped` exclusion remains specific to a different model.
 
 The Anthropic wrapper reuses the maintained productive adapter implementation in
 `scripts/codex-productive.py`. The shared

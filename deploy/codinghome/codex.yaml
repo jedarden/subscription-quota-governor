@@ -56,6 +56,14 @@ accounts:
       stale_after_seconds: 900
       stale_behavior: hold
       minimum_sample_seconds: 240
+      windows:
+        codex.primary:
+          target_utilization: 0.97
+          burn_rate_window_seconds: 86400
+          final_target:
+            within_seconds: 21600
+            target_utilization: 1.0
+            catch_up: true
     banked_resets:
       enabled: true
       full_speed: true
