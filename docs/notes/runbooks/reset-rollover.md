@@ -134,6 +134,17 @@ credit) covered by [ADR-0001](../../adr/0001-human-controlled-reset-redemption.m
 not by this runbook -- if you see `manual_redemption_recommended: true`,
 that's the thing to act on, not the rollover mechanics here.
 
+One refinement: the advice is gated on the freed quota having a consumer
+(`freed_quota_usable` in the same `banked_resets` object). With a known-empty
+eligible backlog and no measured interactive burn, the threshold still
+drains toward `min_workers`, but under the reason
+`weekly_window_awaiting_usable_freed_quota` and with
+`manual_redemption_recommended: false` -- the credit stays banked until
+demand or measured interactive use can spend what a redemption frees. If
+you see that reason, the stuck-looking state is expected and self-limiting:
+it ends at the natural rollover, or re-arms the redemption advice the
+moment eligible demand returns.
+
 ## What to expect, not do
 
 For an ordinary rollover with no stuck condition, there is nothing for an

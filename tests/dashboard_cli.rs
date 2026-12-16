@@ -332,3 +332,47 @@ fn depletion_estimate_is_anchored_at_sample_and_can_follow_reset_conditionally()
     assert!(empty > reset);
     assert!(render(&frame, 240).contains("reset occurs first"));
 }
+
+#[test]
+fn banked_redemption_hold_reports_a_known_empty_backlog() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache.json");
+    let config = config(
+        dir.path(),
+        &format!(
+            "{{ type: normalized_file, path: {} }}",
+            serde_json::to_string(&cache).unwrap()
+        ),
+    );
+    let yaml = fs::read_to_string(&config)
+        .unwrap()
+        .replace("target_utilization: 0.9", "target_utilization: 0.95")
+        .replace(
+            "    fleet:",
+            "    banked_resets: { enabled: true, full_speed: true, redeem_at_utilization: 1.0 }\n    fleet:",
+        );
+    fs::write(&config, yaml).unwrap();
+    let now = Utc::now();
+    let reset = now + Duration::hours(2);
+    write(
+        &cache,
+        json!({"observed_at":now,"windows":[{"id":"weekly","used_fraction":1.0,"resets_at":reset,"duration_minutes":10080}],"reset_credits":{"available_count":1},"eligible_backlog_capacity":0}),
+    );
+    let frame = collect(std::slice::from_ref(&config), now);
+    assert!(frame.accounts[0]
+        .cached_signals
+        .iter()
+        .any(|s| s.contains("redemption hold threshold reached (no eligible demand, cached)")));
+
+    // Unknown demand cannot prove the freed quota unusable, so the cached
+    // line keeps the plain threshold message.
+    write(
+        &cache,
+        json!({"observed_at":now,"windows":[{"id":"weekly","used_fraction":1.0,"resets_at":reset,"duration_minutes":10080}],"reset_credits":{"available_count":1}}),
+    );
+    let frame = collect(std::slice::from_ref(&config), now);
+    assert!(frame.accounts[0]
+        .cached_signals
+        .iter()
+        .any(|s| s.contains("redemption hold threshold reached (cached)")));
+}

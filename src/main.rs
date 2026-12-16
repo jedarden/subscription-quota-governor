@@ -2981,6 +2981,7 @@ mod status_tests {
             feasible: false,
             eligible_backlog_capacity: 0,
             desired_workers: 0,
+            freed_quota_usable: true,
             manual_redemption_recommended: true,
             deadline_missed: false,
             reason: "weekly_window_awaiting_manual_redemption".to_owned(),

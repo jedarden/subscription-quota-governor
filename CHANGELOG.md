@@ -11,6 +11,18 @@ versioned config-schema contract; see
 
 ### Added
 
+- Banked-reset redemption advice is now gated on whether the freed quota can
+  actually be used. The decision carries `freed_quota_usable`, and
+  `manual_redemption_recommended` fires only while eligible backlog work or
+  measured interactive burn can consume a freshly redeemed generation. A
+  known-empty backlog with no measured interactive use drains the exhausted
+  window under `weekly_window_awaiting_usable_freed_quota` while the credit
+  stays banked; demand arriving in the same generation re-arms the advice.
+  Applies to any provider whose normalized snapshot reports reset credits,
+  including collector-reported model-scoped resets (Codex credits and
+  Anthropic's Fable-scoped weekly cap alike). Sources that never report
+  `eligible_backlog_capacity` keep the ungated behavior.
+
 - Optional per-window `final_target`, which raises the utilization target within a
   set time of the reset. Codinghome's Anthropic weekly windows use 98% for the last
   48 hours.

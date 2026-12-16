@@ -26,7 +26,11 @@ The governor will:
 - increase worker pacing to meet the configured minimum and known deadlines;
 - drain the governed fleet toward its configured minimum at the redemption
   threshold; and
-- emit `manual_redemption_recommended: true` in the structured decision.
+- emit `manual_redemption_recommended: true` in the structured decision, but
+  only when the freed quota has an observed consumer (`freed_quota_usable`):
+  eligible backlog work, or measured interactive burn outside the fleet. A
+  known-empty backlog with no measured interactive use drains without asking
+  for a redemption nothing can spend.
 
 The governor will not:
 

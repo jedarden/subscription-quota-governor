@@ -759,7 +759,16 @@ pub fn collect(configs: &[PathBuf], now: DateTime<Utc>) -> Frame {
                                 .map(|n| n.to_string())
                                 .unwrap_or_else(|| "unknown".into()),
                             if hold {
-                                "threshold reached (cached)"
+                                // Mirror the controller's freed-quota gate as
+                                // far as the cached snapshot can see it: a
+                                // known-empty backlog states the fact; the
+                                // measured-interactive-use escape hatch is a
+                                // decision-time estimate and stays unrendered.
+                                if snapshot.eligible_backlog_capacity.is_some_and(|n| n == 0) {
+                                    "threshold reached (no eligible demand, cached)"
+                                } else {
+                                    "threshold reached (cached)"
+                                }
                             } else {
                                 "not observed"
                             }

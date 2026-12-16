@@ -167,6 +167,24 @@ An operator then verifies the account and redeems manually. There is no
 `auto_redeem` option, redemption CLI, or reset-consumption call in the
 governor. See [ADR-0001](../adr/0001-human-controlled-reset-redemption.md).
 
+The advice is gated on whether the freed quota can actually be used
+(`freed_quota_usable` in the decision). A redeemed generation has an observed
+consumer only while eligible backlog work exists, or while the measured
+exogenous (interactive) burn is positive. Unknown evidence cannot prove the
+freed quota unusable, so only a known-empty backlog with no measured
+interactive burn gates the advice off: the exhausted window still drains
+toward `min_workers` (reason `weekly_window_awaiting_usable_freed_quota`),
+but the credit stays banked instead of being recommended for a redemption
+nothing can spend. The gate re-evaluates every cycle, so demand arriving in
+the same exhausted generation re-arms the advice through the ordinary
+generation latch. Sources that never report `eligible_backlog_capacity` keep
+the ungated behavior. The same gate applies to any provider whose normalized
+snapshot carries reset credits, including a collector reporting banked
+resets for a model-scoped window (such as Anthropic's Fable-scoped weekly
+cap): quota scoped to a model the governed pool does not run simply never
+acquires eligible demand from this fleet, and the gate keeps the advice off
+unless measured interactive use can consume it.
+
 ### `normalized_http`
 
 Reads the normalized JSON contract directly from an HTTP endpoint. This is

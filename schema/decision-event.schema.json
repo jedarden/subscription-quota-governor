@@ -247,6 +247,7 @@
         "feasible",
         "eligible_backlog_capacity",
         "desired_workers",
+        "freed_quota_usable",
         "manual_redemption_recommended",
         "deadline_missed",
         "reason",
@@ -311,9 +312,13 @@
           "minimum": 0,
           "description": "The worker count this banked-reset plan alone requires; acts as a floor on the ordinary weekly pacing result unless manual redemption is recommended or a shorter (non-weekly) window has separately reached its own target."
         },
+        "freed_quota_usable": {
+          "type": "boolean",
+          "description": "Whether a generation freed by redemption would have an observed consumer: eligible backlog work for the governed fleet, or measured interactive burn outside it. Unknown evidence cannot prove the freed quota unusable; only a known-empty backlog with no measured interactive burn is false, which gates manual_redemption_recommended off until demand or measured interactive use appears."
+        },
         "manual_redemption_recommended": {
           "type": "boolean",
-          "description": "True once the governing window reaches redeem_at_utilization (or its own target). The governor has no reset-credit mutation path (ADR-0001) -- a human must redeem before this window resumes pacing."
+          "description": "True once the governing window reaches redeem_at_utilization (or its own target) and freed_quota_usable is true. The governor has no reset-credit mutation path (ADR-0001) -- a human must redeem before this window resumes pacing."
         },
         "deadline_missed": {
           "type": "boolean",
@@ -322,6 +327,10 @@
         "reason": {
           "enum": [
             "weekly_window_awaiting_manual_redemption",
+            "weekly_window_awaiting_usable_freed_quota",
+            "banked_reset_window_awaiting_refresh",
+            "full_speed_banked_reset_work",
+            "full_speed_banked_reset_capacity_unknown",
             "banked_reset_expiry_deadline_missed",
             "minimum_banked_reset_pace",
             "banked_reset_expiry_pace",

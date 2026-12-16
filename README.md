@@ -149,9 +149,14 @@ each known credit before its deadline. Shorter quota windows remain hard
 constraints and can still hold or drain the fleet.
 
 At `redeem_at_utilization`, the decision emits
-`manual_redemption_recommended: true` and drains toward `min_workers`. A human
-must inspect the account and redeem through an interactive Codex surface. The
-governor has no reset-consumption command, configuration, or provider call.
+`manual_redemption_recommended: true` and drains toward `min_workers`. The
+advice is gated on `freed_quota_usable`: with a known-empty eligible backlog
+and no measured interactive burn, a redeemed generation would have no
+consumer, so the exhausted window drains under
+`weekly_window_awaiting_usable_freed_quota` while the credit stays banked
+until demand returns. A human must inspect the account and redeem through an
+interactive Codex surface. The governor has no reset-consumption command,
+configuration, or provider call.
 
 ## Quota and fleet adapters
 

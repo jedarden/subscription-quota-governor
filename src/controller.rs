@@ -115,6 +115,12 @@ pub struct BankedResetDecision {
     /// count when no backlog observation is available.
     pub eligible_backlog_capacity: u32,
     pub desired_workers: u32,
+    /// Whether a generation freed by redemption would have an observed
+    /// consumer: eligible backlog work for the governed fleet, or measured
+    /// interactive burn outside it. Unknown evidence cannot prove the freed
+    /// quota unusable, so only a known-empty backlog with no measured
+    /// interactive burn gates [`Self::manual_redemption_recommended`] off.
+    pub freed_quota_usable: bool,
     /// A human should redeem one credit before resuming this weekly window.
     pub manual_redemption_recommended: bool,
     pub deadline_missed: bool,
@@ -679,12 +685,34 @@ fn banked_reset_decision(
         .get(&window.id)
         .filter(|history| same_reset_generation(history.resets_at, window.resets_at))
         .is_some_and(|history| history.max_used_fraction >= threshold);
-    let manual_redemption_recommended =
+    let threshold_reached =
         window.reached || window.used_fraction >= threshold || reached_in_this_generation;
+    // Gate the redemption advice on the freed quota having a consumer
+    // (ADR-0001 keeps redemption a human decision, so the governor must not
+    // request one it cannot justify): a known-empty backlog with no measured
+    // interactive burn cannot spend a freshly redeemed generation, so the
+    // credit stays banked. The gate re-evaluates every cycle, so demand
+    // arriving mid-generation re-arms the advice through the same latch.
+    let freed_quota_usable = snapshot
+        .eligible_backlog_capacity
+        .is_none_or(|capacity| capacity > 0)
+        || burn
+            .as_ref()
+            .and_then(|burn| burn.exogenous_burn_per_hour)
+            .is_some_and(|rate| rate > 0.0);
+    let manual_redemption_recommended = threshold_reached && freed_quota_usable;
     let (desired_workers, reason) = if manual_redemption_recommended {
         (
             config.fleet.min_workers,
             "weekly_window_awaiting_manual_redemption",
+        )
+    } else if threshold_reached {
+        // An exhausted window still drains -- ordinary pacing reaches the
+        // same fleet minimum -- but the hold awaits usable demand or the
+        // natural reset, not a redemption the freed quota cannot justify.
+        (
+            config.fleet.min_workers,
+            "weekly_window_awaiting_usable_freed_quota",
         )
     } else if config.banked_resets.full_speed {
         if window.resets_at <= now {
@@ -754,6 +782,7 @@ fn banked_reset_decision(
         feasible,
         eligible_backlog_capacity,
         desired_workers,
+        freed_quota_usable,
         manual_redemption_recommended,
         deadline_missed,
         reason: reason.to_owned(),
@@ -2687,7 +2716,176 @@ mod tests {
             evaluate("test", &config, &snapshot, &AccountState::default(), 3, now).unwrap();
         let banked = decision.banked_resets.unwrap();
         assert!(banked.manual_redemption_recommended);
+        assert!(banked.freed_quota_usable);
         assert_eq!(decision.desired_workers, 0);
+    }
+
+    #[test]
+    fn redemption_advice_waits_for_a_usable_freed_quota() {
+        let now = Utc::now();
+        let mut config = account();
+        config.banked_resets.enabled = true;
+        let mut snapshot = QuotaSnapshot {
+            demand_summary: None,
+            observed_at: now,
+            fresh: true,
+            windows: vec![QuotaWindow {
+                id: "codex.secondary".into(),
+                used_fraction: 1.0,
+                resets_at: now + Duration::days(6),
+                duration_minutes: Some(10_080),
+                reached: true,
+            }],
+            eligible_backlog_capacity: Some(0),
+            reset_credits: Some(ResetCreditsSnapshot {
+                available_count: 1,
+                credits: None,
+            }),
+            backpressure: None,
+            saturation: None,
+            lane_starved: None,
+        };
+
+        let gated = evaluate("test", &config, &snapshot, &AccountState::default(), 3, now).unwrap();
+        let banked = gated.banked_resets.unwrap();
+        assert!(!banked.manual_redemption_recommended);
+        assert!(!banked.freed_quota_usable);
+        assert_eq!(banked.reason, "weekly_window_awaiting_usable_freed_quota");
+        assert_eq!(banked.desired_workers, config.fleet.min_workers);
+        assert_eq!(gated.windows[0].reason, "target_reached");
+        assert_eq!(gated.desired_workers, 0);
+
+        // The gate re-evaluates every cycle: eligible demand arriving in the
+        // same exhausted generation re-arms the redemption advice through the
+        // generation latch, even from a usage reading back below threshold.
+        snapshot.eligible_backlog_capacity = Some(3);
+        let mut prior = AccountState::default();
+        let mut observed_at = now;
+        for poll in 0..3 {
+            observed_at = now + Duration::minutes(5 * (poll + 1));
+            snapshot.observed_at = observed_at;
+            prior.record(&snapshot, 3, gated.desired_workers);
+        }
+        snapshot.windows[0].used_fraction = 0.5;
+        snapshot.windows[0].reached = false;
+        snapshot.observed_at = observed_at + Duration::minutes(5);
+        let re_armed =
+            evaluate("test", &config, &snapshot, &prior, 3, snapshot.observed_at).unwrap();
+        let banked = re_armed.banked_resets.unwrap();
+        assert!(banked.manual_redemption_recommended);
+        assert!(banked.freed_quota_usable);
+        assert_eq!(banked.reason, "weekly_window_awaiting_manual_redemption");
+        assert_eq!(re_armed.desired_workers, 0);
+    }
+
+    #[test]
+    fn demand_disappearing_mid_hold_gates_the_redemption_advice() {
+        let now = Utc::now();
+        let mut config = account();
+        config.banked_resets.enabled = true;
+        config.fleet.min_workers = 1;
+        let mut snapshot = QuotaSnapshot {
+            demand_summary: None,
+            observed_at: now,
+            fresh: true,
+            windows: vec![QuotaWindow {
+                id: "codex.secondary".into(),
+                used_fraction: 1.0,
+                resets_at: now + Duration::days(6),
+                duration_minutes: Some(10_080),
+                reached: true,
+            }],
+            eligible_backlog_capacity: Some(4),
+            reset_credits: Some(ResetCreditsSnapshot {
+                available_count: 1,
+                credits: None,
+            }),
+            backpressure: None,
+            saturation: None,
+            lane_starved: None,
+        };
+        let advised =
+            evaluate("test", &config, &snapshot, &AccountState::default(), 3, now).unwrap();
+        let banked = advised.banked_resets.unwrap();
+        assert!(banked.manual_redemption_recommended);
+        assert_eq!(banked.reason, "weekly_window_awaiting_manual_redemption");
+
+        let mut prior = AccountState::default();
+        prior.record(&snapshot, 3, advised.desired_workers);
+        snapshot.eligible_backlog_capacity = Some(0);
+        snapshot.observed_at = now + Duration::minutes(5);
+        let drained =
+            evaluate("test", &config, &snapshot, &prior, 3, snapshot.observed_at).unwrap();
+        let banked = drained.banked_resets.unwrap();
+        assert!(!banked.manual_redemption_recommended);
+        assert!(!banked.freed_quota_usable);
+        assert_eq!(banked.reason, "weekly_window_awaiting_usable_freed_quota");
+        // The exhausted window drains identically to the redemption hold
+        // (which the zero-demand bound also caps at zero workers); only the
+        // advice and its reason change.
+        assert_eq!(banked.desired_workers, config.fleet.min_workers);
+        assert_eq!(drained.desired_workers, 0);
+    }
+
+    #[test]
+    fn measured_interactive_use_keeps_redemption_advice_on_an_empty_backlog() {
+        let now = Utc::now();
+        let reset = now + Duration::days(6);
+        let mut config = account();
+        config.banked_resets.enabled = true;
+        let mut prior = AccountState::default();
+        let baseline = now - Duration::hours(30);
+        prior.aggregate_burn_history.insert(
+            "codex.secondary".into(),
+            VecDeque::from(vec![
+                AggregateBurnSample {
+                    observed_at: baseline,
+                    used_fraction: 0.1,
+                    resets_at: reset,
+                    governed_workers: 0,
+                },
+                AggregateBurnSample {
+                    observed_at: baseline + Duration::hours(15),
+                    used_fraction: 0.35,
+                    resets_at: reset,
+                    governed_workers: 0,
+                },
+                AggregateBurnSample {
+                    observed_at: now - Duration::hours(1),
+                    used_fraction: 0.6,
+                    resets_at: reset,
+                    governed_workers: 0,
+                },
+            ]),
+        );
+        let snapshot = QuotaSnapshot {
+            demand_summary: None,
+            observed_at: now,
+            fresh: true,
+            windows: vec![QuotaWindow {
+                id: "codex.secondary".into(),
+                used_fraction: 1.0,
+                resets_at: reset,
+                duration_minutes: Some(10_080),
+                reached: true,
+            }],
+            eligible_backlog_capacity: Some(0),
+            reset_credits: Some(ResetCreditsSnapshot {
+                available_count: 1,
+                credits: None,
+            }),
+            backpressure: None,
+            saturation: None,
+            lane_starved: None,
+        };
+
+        let decision = evaluate("test", &config, &snapshot, &prior, 3, now).unwrap();
+        let banked = decision.banked_resets.unwrap();
+        let exogenous = banked.exogenous_burn_per_hour.unwrap();
+        assert!(exogenous > 0.0);
+        assert!(banked.freed_quota_usable);
+        assert!(banked.manual_redemption_recommended);
+        assert_eq!(banked.reason, "weekly_window_awaiting_manual_redemption");
     }
 
     #[test]
