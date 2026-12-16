@@ -65,6 +65,7 @@ accounts:
             within_seconds: 21600
             target_utilization: 1.0
             catch_up: true
+            finish_before_seconds: 3600
         weekly_all:
           target_utilization: 0.97
           burn_rate_window_seconds: 86400
@@ -72,6 +73,7 @@ accounts:
             within_seconds: 21600
             target_utilization: 1.0
             catch_up: true
+            finish_before_seconds: 3600
         weekly_scoped:
           enabled: false
 federation:

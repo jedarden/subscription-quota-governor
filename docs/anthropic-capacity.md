@@ -28,8 +28,11 @@ Weekly windows use 24 hours; the five-hour window uses 20 minutes. This prevents
 one quantized percentage point over five minutes from being interpreted as a
 sustained weekly rate while preserving independently measured short-window
 pacing. `seven_day` and `weekly_all` pace to 97% by six hours before reset.
-During those final six hours they target 100% and request full capacity while
-quota remains. Before then the 3% reserve leaves interactive headroom.
+During those final six hours they accelerate toward 100% by one hour before
+reset. If quota remains after that deadline, they request full productive
+capacity until reaching 100% or the reset arrives. The 3% reserve leaves
+interactive headroom before the final period. Reaching the provider limit
+pauses interactive use until reset.
 The five-hour window and unknown windows inherit the 85% target. The
 `weekly_scoped` exclusion remains specific to a different model.
 

@@ -65,6 +65,7 @@ accounts:
             within_seconds: 21600
             target_utilization: 1.0
             catch_up: true
+            finish_before_seconds: 3600
         codex.secondary:
           minimum_duration_minutes: 8640
           target_utilization: 0.97
@@ -73,6 +74,7 @@ accounts:
             within_seconds: 21600
             target_utilization: 1.0
             catch_up: true
+            finish_before_seconds: 3600
     banked_resets:
       enabled: true
       full_speed: true

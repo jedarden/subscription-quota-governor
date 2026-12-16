@@ -504,6 +504,10 @@ pub struct FinalTarget {
     /// workers to reach the final target.
     #[serde(default)]
     pub catch_up: bool,
+    /// Pace to the final target this long before reset, increasing urgency
+    /// through the final period. After the deadline, use the worker ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_before_seconds: Option<u64>,
 }
 
 /// Policy for earned, one-shot quota resets such as Codex banked resets.
@@ -675,6 +679,11 @@ impl Config {
                     let context = format!("account {name} window {window}: final_target");
                     validate_duration(end.within_seconds, &format!("{context}.within_seconds"))?;
                     validate_target(Some(end.target_utilization), None, &context, true)?;
+                    if let Some(buffer) = end.finish_before_seconds {
+                        if !end.catch_up || buffer == 0 || buffer >= end.within_seconds {
+                            bail!("{context}.finish_before_seconds requires catch_up and must be positive and less than within_seconds");
+                        }
+                    }
                 }
             }
             validate_source(&account.source, name)?;
@@ -1552,12 +1561,16 @@ mod tests {
                 .and_then(|config| config.validate())
         };
         parse("within_seconds: 172800\n      target_utilization: 0.98").unwrap();
+        parse("within_seconds: 21600\n      target_utilization: 1.0\n      catch_up: true\n      finish_before_seconds: 3600").unwrap();
         for invalid in [
             "within_seconds: 0\n      target_utilization: 0.98",
             "within_seconds: 172800\n      target_utilization: 1.01",
             "within_seconds: 172800\n      target_utilization: 0",
             "within_seconds: 172800",
             "within_seconds: 172800\n      target_utilization: 0.98\n      extra: 1",
+            "within_seconds: 21600\n      target_utilization: 1.0\n      finish_before_seconds: 3600",
+            "within_seconds: 21600\n      target_utilization: 1.0\n      catch_up: true\n      finish_before_seconds: 0",
+            "within_seconds: 21600\n      target_utilization: 1.0\n      catch_up: true\n      finish_before_seconds: 21600",
         ] {
             assert!(parse(invalid).is_err(), "{invalid}");
         }

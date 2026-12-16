@@ -2875,6 +2875,7 @@ mod status_tests {
             saturation: None,
             unowned_workers: 0,
             desired_total: None,
+            catch_up_limits: None,
         }
     }
 
@@ -3121,6 +3122,7 @@ mod metrics_tests {
             saturation: None,
             unowned_workers: 0,
             desired_total: None,
+            catch_up_limits: None,
         }
     }
 

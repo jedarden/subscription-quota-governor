@@ -36,6 +36,19 @@ pub struct Decision {
     /// derived from. Present only when `unowned_workers` is non-zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desired_total: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catch_up_limits: Option<CatchUpLimits>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CatchUpLimits {
+    pub fleet_max_workers: u32,
+    pub requested_workers: u32,
+    pub at_fleet_ceiling: bool,
+    pub eligible_backlog_capacity: Option<u32>,
+    pub demand_limited: bool,
+    pub scale_up_step_limited: bool,
+    pub scale_down_step_limited: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -306,6 +319,7 @@ pub fn evaluate(
             saturation: None,
             unowned_workers: 0,
             desired_total: None,
+            catch_up_limits: None,
         });
     }
 
@@ -316,6 +330,8 @@ pub fn evaluate(
             .is_some_and(|credits| credits.available_count > 0);
     let mut decisions = Vec::new();
     let mut reserve_reached = false;
+    let mut has_catch_up = false;
+    let mut has_finish_deadline = false;
     for window in &snapshot.windows {
         let Some(policy) = config
             .utilization
@@ -330,8 +346,17 @@ pub fn evaluate(
         let remaining = window.resets_at - now;
         let policy_target = policy.target_at(remaining.num_seconds());
         let catch_up = policy.final_target.as_ref().filter(|end| end.catch_up);
+        has_catch_up |= catch_up.is_some();
+        has_finish_deadline |= catch_up.is_some_and(|end| end.finish_before_seconds.is_some());
         let reserve_phase =
             catch_up.filter(|end| remaining.num_seconds() > end.within_seconds as i64);
+        let final_phase = catch_up.filter(|_| reserve_phase.is_none());
+        let finish_buffer = final_phase.and_then(|end| end.finish_before_seconds);
+        let catch_up_reason = if reserve_phase.is_some() {
+            Some("probe_reserve_pace")
+        } else {
+            final_phase.map(|_| "final_target_catch_up")
+        };
         let target = if banked_available
             && reserve_phase.is_none()
             && is_weekly_window(window.duration_minutes)
@@ -347,7 +372,9 @@ pub fn evaluate(
             (fleet.min_workers, "target_reached")
         } else if window.resets_at <= now {
             (current_workers, "reset_due")
-        } else if catch_up.is_some() && reserve_phase.is_none() {
+        } else if final_phase.is_some()
+            && finish_buffer.is_none_or(|buffer| remaining.num_seconds() <= buffer as i64)
+        {
             (fleet.max_workers, "final_target_catch_up")
         } else {
             match policy.strategy {
@@ -383,19 +410,32 @@ pub fn evaluate(
                             ) {
                                 BurnEstimate::Rate(per_worker) => {
                                     burn_per_worker = Some(per_worker);
-                                    let pace_time = reserve_phase.map_or(remaining, |end| {
+                                    let mut pace_time = reserve_phase.map_or(remaining, |end| {
                                         remaining
                                             - chrono::Duration::seconds(end.within_seconds as i64)
                                     });
+                                    let mut urgency = 1.0;
+                                    let mut reason = "paced_to_reset";
+                                    if let (Some(end), Some(buffer)) = (final_phase, finish_buffer)
+                                    {
+                                        pace_time -= Duration::seconds(buffer as i64);
+                                        // Increase the burn request from 1× at the start of
+                                        // the final period toward 2× at the finish deadline.
+                                        let runway = (end.within_seconds - buffer) as f64;
+                                        urgency = 2.0
+                                            - pace_time.num_milliseconds() as f64
+                                                / (runway * 1000.0);
+                                        reason = "paced_to_finish_deadline";
+                                    }
                                     let remaining_hours =
                                         pace_time.num_milliseconds() as f64 / 3_600_000.0;
                                     let required_rate =
-                                        (target - window.used_fraction) / remaining_hours;
+                                        urgency * (target - window.used_fraction) / remaining_hours;
                                     let workers = workers_for_rate(required_rate, per_worker);
-                                    (workers, "paced_to_reset")
+                                    (workers, reason)
                                 }
-                                _ if reserve_phase.is_some() => {
-                                    (fleet.max_workers, "probe_reserve_pace")
+                                _ if let Some(reason) = catch_up_reason => {
+                                    (fleet.max_workers, reason)
                                 }
                                 BurnEstimate::InsufficientHistory => {
                                     (current_workers, "insufficient_burn_history")
@@ -405,9 +445,7 @@ pub fn evaluate(
                                 }
                             }
                         }
-                        None if reserve_phase.is_some() => {
-                            (fleet.max_workers, "probe_reserve_pace")
-                        }
+                        None if let Some(reason) = catch_up_reason => (fleet.max_workers, reason),
                         None if current_workers == 0 => {
                             (fleet.bootstrap_workers, "bootstrap_burn_rate")
                         }
@@ -453,6 +491,7 @@ pub fn evaluate(
     let raw_desired = match &banked_resets {
         _ if reserve_reached => ordinary_desired,
         Some(plan) if plan.manual_redemption_recommended => plan.desired_workers,
+        _ if has_finish_deadline => ordinary_desired,
         Some(plan) if config.banked_resets.full_speed => {
             // A productive-work target replaces burn-rate learning, but a
             // shorter provider window's measured pace, ceiling, or pending
@@ -480,8 +519,8 @@ pub fn evaluate(
     // Ready-bead demand bounds every provider/strategy, including ordinary
     // Anthropic pacing. Keep gradual scale-down, but never bootstrap past work.
     let backlog_cap = snapshot.eligible_backlog_capacity.unwrap_or(u32::MAX);
-    let raw_desired = raw_desired.min(backlog_cap);
-    let stepped_desired = apply_step_limits(raw_desired, current_workers, config);
+    let demand_bounded = raw_desired.min(backlog_cap);
+    let stepped_desired = apply_step_limits(demand_bounded, current_workers, config);
     let desired_workers = banked_resets.as_ref().map_or(stepped_desired, |plan| {
         if config.banked_resets.full_speed {
             // Preserve normal downward steps for existing workers, but a
@@ -506,6 +545,15 @@ pub fn evaluate(
         saturation: None,
         unowned_workers: 0,
         desired_total: None,
+        catch_up_limits: has_catch_up.then_some(CatchUpLimits {
+            fleet_max_workers: fleet.max_workers,
+            requested_workers: raw_desired,
+            at_fleet_ceiling: raw_desired == fleet.max_workers,
+            eligible_backlog_capacity: snapshot.eligible_backlog_capacity,
+            demand_limited: demand_bounded < raw_desired || desired_workers < stepped_desired,
+            scale_up_step_limited: stepped_desired < demand_bounded,
+            scale_down_step_limited: stepped_desired > demand_bounded,
+        }),
     })
 }
 
@@ -2827,6 +2875,7 @@ mod tests {
                         within_seconds: 172_800,
                         target_utilization: 0.98,
                         catch_up: false,
+                        finish_before_seconds: None,
                     }),
                     ..Default::default()
                 },
@@ -3000,6 +3049,59 @@ mod tests {
         assert_eq!(decision.desired_workers, 0);
     }
 
+    #[test]
+    fn finish_deadline_accelerates_as_the_one_hour_buffer_approaches() {
+        let reset = Utc::now() + Duration::hours(6);
+        let mut config = catch_up_account();
+        config
+            .utilization
+            .windows
+            .get_mut("weekly")
+            .unwrap()
+            .final_target
+            .as_mut()
+            .unwrap()
+            .finish_before_seconds = Some(3600);
+        config.banked_resets.enabled = true;
+        config.banked_resets.full_speed = true;
+        config.fleet.max_scale_up_per_cycle = 2;
+
+        for (hours_left, expected_workers, expected_reason) in [
+            (6, 1, "paced_to_finish_deadline"),
+            (4, 3, "paced_to_finish_deadline"),
+            (2, 9, "paced_to_finish_deadline"),
+            (1, 10, "final_target_catch_up"),
+        ] {
+            let now = reset - Duration::hours(hours_left);
+            let mut snapshot = snapshot_with_weekly_window(now, reset, 0.98);
+            snapshot.reset_credits = Some(ResetCreditsSnapshot {
+                available_count: 1,
+                credits: None,
+            });
+            snapshot.eligible_backlog_capacity = Some(7);
+            let mut prior = AccountState::default();
+            prior.windows.insert(
+                "weekly".into(),
+                WindowSample {
+                    observed_at: now - Duration::hours(1),
+                    resets_at: reset,
+                    used_fraction: 0.964,
+                    workers: 4,
+                },
+            );
+
+            let result = evaluate("test", &config, &snapshot, &prior, 4, now).unwrap();
+            assert_eq!(result.windows[0].reason, expected_reason);
+            assert_eq!(result.windows[0].desired_workers, expected_workers);
+            assert_eq!(result.desired_workers, expected_workers.min(6));
+            let limits = result.catch_up_limits.unwrap();
+            assert_eq!(limits.requested_workers, expected_workers);
+            assert_eq!(limits.at_fleet_ceiling, expected_workers == 10);
+            assert_eq!(limits.demand_limited, expected_workers > 7);
+            assert_eq!(limits.scale_up_step_limited, expected_workers > 6);
+        }
+    }
+
     fn catch_up_account() -> AccountConfig {
         let mut config = account();
         config.utilization.windows.insert(
@@ -3010,6 +3112,7 @@ mod tests {
                     within_seconds: 21_600,
                     target_utilization: 1.0,
                     catch_up: true,
+                    finish_before_seconds: None,
                 }),
                 ..Default::default()
             },
@@ -3313,6 +3416,7 @@ mod tests {
             saturation: None,
             unowned_workers: 0,
             desired_total: None,
+            catch_up_limits: None,
         }
     }
 

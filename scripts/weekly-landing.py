@@ -18,7 +18,7 @@ def journal_time(value):
     return value.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def landing(reset, samples, first_post_reset):
+def landing(reset, samples, first_post_reset, finish_before_seconds):
     if not samples:
         return {"verdict": "no_samples"}
 
@@ -26,19 +26,24 @@ def landing(reset, samples, first_post_reset):
     last = samples[-1]
     first_99 = next((sample for sample in samples if sample["used_fraction"] >= 0.99), None)
     first_full = next((sample for sample in samples if sample["used_fraction"] >= 1.0), None)
-    catch_up = next((sample for sample in samples
-                     if sample["reason"] == "final_target_catch_up"), None)
+    catch_up = next((sample for sample in samples if sample["reason"] in
+                     ("paced_to_finish_deadline", "final_target_catch_up")), None)
+    pre_deadline = [sample for sample in samples
+                    if sample["seconds_before_reset"] >= finish_before_seconds]
     if first_full and first_full["seconds_before_reset"] > 6 * 3600:
         verdict = "exhausted_early"
-    elif first_99:
-        verdict = "observed_at_least_99_percent"
-    elif last["seconds_before_reset"] <= 15 * 60:
-        verdict = "below_99_in_last_sample"
+    elif first_full and first_full["seconds_before_reset"] >= finish_before_seconds:
+        verdict = "observed_full_by_deadline"
+    elif first_full:
+        verdict = "first_observed_full_after_deadline"
+    elif last["seconds_before_reset"] <= finish_before_seconds:
+        verdict = "below_full_after_deadline"
     else:
-        verdict = "no_sample_in_last_15_minutes"
+        verdict = "no_sample_at_or_after_deadline"
     return {
         "verdict": verdict,
         "last_pre_reset": last,
+        "last_pre_deadline": pre_deadline[-1] if pre_deadline else None,
         "first_at_least_99_percent": first_99,
         "first_full": first_full,
         "first_catch_up": catch_up,
@@ -54,6 +59,7 @@ def main():
     parser.add_argument("unit")
     parser.add_argument("reset", type=utc, help="ISO 8601 reset timestamp in UTC")
     parser.add_argument("windows", nargs="+")
+    parser.add_argument("--finish-before-seconds", type=int, default=3600)
     args = parser.parse_args()
     result = subprocess.run(
         ["journalctl", "--user", "-u", args.unit, "--no-pager", "-o", "cat",
@@ -98,12 +104,15 @@ def main():
                 "desired_workers": decision["desired_workers"],
                 "current_workers": decision["current_workers"],
                 "observe_only": event["observe_only"],
+                "catch_up_limits": decision.get("catch_up_limits"),
             })
     print(json.dumps({
         "event": "weekly_landing",
         "unit": args.unit,
         "reset": args.reset.isoformat(),
-        "windows": {window: landing(args.reset, samples, post_reset.get(window))
+        "finish_deadline": (args.reset - timedelta(seconds=args.finish_before_seconds)).isoformat(),
+        "windows": {window: landing(args.reset, samples, post_reset.get(window),
+                                     args.finish_before_seconds)
                     for window, samples in by_window.items()},
     }))
 

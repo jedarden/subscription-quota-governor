@@ -112,7 +112,21 @@
         },
         "banked_resets": { "$ref": "#/$defs/bankedResetDecision" },
         "backpressure": { "$ref": "#/$defs/backpressureDecision" },
-        "saturation": { "$ref": "#/$defs/saturationDecision" }
+        "saturation": { "$ref": "#/$defs/saturationDecision" },
+        "catch_up_limits": {
+          "type": "object",
+          "description": "Controller-stage constraints for a final-target catch-up account. The separate host admission event records resource limits and the granted count.",
+          "required": ["fleet_max_workers", "requested_workers", "at_fleet_ceiling", "eligible_backlog_capacity", "demand_limited", "scale_up_step_limited", "scale_down_step_limited"],
+          "properties": {
+            "fleet_max_workers": { "type": "integer", "minimum": 0 },
+            "requested_workers": { "type": "integer", "minimum": 0 },
+            "at_fleet_ceiling": { "type": "boolean" },
+            "eligible_backlog_capacity": { "type": ["integer", "null"], "minimum": 0 },
+            "demand_limited": { "type": "boolean" },
+            "scale_up_step_limited": { "type": "boolean" },
+            "scale_down_step_limited": { "type": "boolean" }
+          }
+        }
       }
     },
     "saturationDecision": {

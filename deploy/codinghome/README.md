@@ -1,17 +1,18 @@
 # Codinghome Codex governor
 
-This deployment runs Codex at verified productive capacity while banked reset
-credits remain. `banked_resets.full_speed: true` bypasses burn learning and weekly
-pacing below the pre-final reserve ceiling, retaining the 12-owned-worker ceiling across all adapters, two-worker upward step, one-worker
+The ordinary full-speed banked reset policy bypasses burn learning and weekly
+pacing when a weekly finish deadline is absent. Both policies retain the
+12-owned-worker ceiling across all adapters, two-worker upward step, one-worker
 downward step, provider short-window constraints, source freshness, and manual
 redemption boundary. Missing demand holds; known no-work drains safely. A busy
 worker is retained until it is task-free, fresh, and child-free.
 
 The reported weekly Codex window paces to 97% by six hours before reset using a
 rolling 24-hour burn estimate. In the final six hours it targets 100% and
-requests full productive capacity below that target, even with no banked
-credits or measured burn. The policy follows the reported duration whether the
-weekly limit arrives as primary or secondary. Demand may limit the actual landing.
+accelerates toward a finish deadline one hour before reset. If usage falls short
+at the deadline or burn is unknown, the controller requests full productive
+capacity. The policy follows the reported duration whether the weekly limit
+arrives as primary or secondary. Demand may limit the actual landing.
 
 `codex-productive.json` declares the owned pool and ready-bead workspace scope.
 The shared adapter reads NEEDLE's native ready frontier, retaining human,

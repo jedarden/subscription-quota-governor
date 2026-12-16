@@ -46,9 +46,16 @@ to raise its target before reset. With `final_target.catch_up: true`, linear
 pacing aims for the ordinary target by the start of that final period. With a
 fresh sample and no usable burn history, the controller requests the window's
 worker cap while below the ordinary target. At the final period it requests that
-cap until reaching the final target, regardless of measured burn. Other enabled
-windows, demand, host admission and fleet step limits still constrain actuation.
-Banked reset credits cannot override the ordinary ceiling before the final period.
+cap until reaching the final target. Set `final_target.finish_before_seconds`
+to pace toward an earlier deadline when burn can be measured. During the final
+period the requested rate increases from the calculated pace toward twice that
+pace as the deadline approaches. The controller requests the cap when burn is
+unknown or the deadline has arrived and usage remains below target.
+
+Other enabled windows, demand, host admission and fleet step limits still
+constrain actuation. The decision journal reports demand and step limits in
+`catch_up_limits`. A configured finish deadline takes precedence over banked
+credit worker floors. Credit redemption remains manual.
 
 ## Sources
 

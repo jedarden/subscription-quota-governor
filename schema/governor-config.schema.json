@@ -508,7 +508,8 @@
           "properties": {
             "within_seconds": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
             "target_utilization": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
-            "catch_up": { "type": "boolean", "default": false, "description": "Pace to the ordinary target by the start of this period, then request the window's maximum workers until the final target or reset." }
+            "catch_up": { "type": "boolean", "default": false, "description": "Pace to the ordinary target by the start of this period, then catch up to the final target." },
+            "finish_before_seconds": { "type": "integer", "minimum": 1, "description": "Pace with increasing urgency to a deadline this many seconds before reset. Requires catch_up and must be less than within_seconds." }
           }
         }
       }
